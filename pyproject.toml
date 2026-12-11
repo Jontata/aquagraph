@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aquagraph"
+version = "0.1.0"
+description = "Terrain-based rainfall flood engine interface for MAAT"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[project.urls]
+Repository = "https://github.com/Jontata/aquagraph"
+
+[tool.setuptools]
+py-modules = ["aquagraph"]
+package-dir = {"" = "src"}

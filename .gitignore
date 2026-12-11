@@ -1,3 +1,26 @@
+# Data
 *.tif
-tmp
 *.geojson
+*.gpkg
+*.part
+
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.ipynb_checkpoints/
+.local/
+tmp

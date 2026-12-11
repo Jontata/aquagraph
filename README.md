@@ -29,19 +29,40 @@ The Python interface is:
 from aquagraph import Aquagraph
 
 engine = Aquagraph(
-    topography="data/topography.tif",
-    simulation_boundaries="data/boundaries.gpkg",
-    land_cover="data/land_cover.tif",
-    soil_properties="data/soil.tif",
+    topography="data/elevation/terrain.tif",
+    land_cover="data/land_surface/geodanmark.gpkg",
+    soil_properties="data/land_surface/soil_jb2019.geojson",
     runoff_functions="data/runoff_functions.yaml",
 )
 depth_m = engine.simulate(rainfall_mm=52.0)
 ```
 
-These are placeholder paths. The constructor stores them as `pathlib.Path` objects without reading or checking
-the files yet; paths are relative to the process working directory unless absolute. The optional
-`runoff_functions` path defaults to `None`. The example currently stops at `simulate`, whose declared return
+Topography, land cover and soil are fetched files (see [Data](#data)). The constructor stores them as `pathlib.Path` objects without
+reading or checking the files yet; paths are relative to the process working directory unless absolute. The optional
+`simulation_boundaries` and `runoff_functions` paths default to `None`. The example currently stops at `simulate`, whose declared return
 type is a float32 NumPy array, not `None`. Interventions are not part of its signature yet.
+
+## Data
+
+Fetch the Støvring input data (EPSG:25832, not tracked in Git) into `data/`:
+
+```bash
+python -m pip install rasterio geopandas
+python scripts/fetch all        # or: python scripts/fetch terrain soil
+```
+
+Datafordeler sources need `DATAFORDELER_API_KEY` in `.env` (see `.env.example`). Existing files are skipped.
+
+| Source | File |
+| --- | --- |
+| `terrain` | `data/elevation/terrain.tif` |
+| `surface` | `data/elevation/surface.tif` |
+| `geodanmark` | `data/land_surface/geodanmark.gpkg` |
+| `soil` | `data/land_surface/soil_jb2019.geojson` |
+| `sewer` | `data/drainage/sewer_catchments.geojson` |
+| `orthophoto` (optional) | `data/imagery/orthophoto.tif` |
+
+See `python scripts/fetch --help` for details.
 
 ## Configuration
 
@@ -56,19 +77,20 @@ From wikipedia
 - **Topography:** a single-band, floating-point **GeoTIFF** containing ground/surface elevation in metres,
   not water depth. Use a consistent vertical datum and explicit NoData. Represent buildings and relevant barriers
   before constructing the graph, while preserving real depressions.
-- **Simulation boundaries:** a Polygon/MultiPolygon **GeoPackage** with declared CRS, defining the area of
-  interest and output mask. GeoJSON is an alternative, reprojected from longitude/latitude before use.
+- **Simulation boundaries (optional):** a Polygon/MultiPolygon **GeoPackage** with declared CRS, defining the
+  area of interest and output mask. Without it, the domain is the full topography extent with all edges open;
+  a catchment polygon is preferred later, since water from outside the domain is not added. GeoJSON is an alternative, reprojected from longitude/latitude before use.
   Specify open outlets versus closed boundaries explicitly; no external inflow is added in this initial scope.
   The domain must cover the MAAT assets being assessed.
-- **Land cover:** a single-band **integer GeoTIFF** plus a code-to-class legend, distinguishing buildings,
-  paving, vegetation, water and other relevant surfaces. Classes must map to the configured runoff groups.
-- **Soil properties:** a single-band **integer GeoTIFF** of soil classes plus a legend mapping them to the
-  runoff-function parameters. For this event-total model, those curves represent soil losses; a separate
-  time-dependent infiltration model is not assumed.
+- **Land cover:** polygons in a **GeoPackage**, one layer per object type (GeoDanmark), distinguishing buildings,
+  paving, vegetation, water and other relevant surfaces. Layer names must map to the configured runoff groups.
+- **Soil properties:** polygons in a **GeoJSON** or **GeoPackage** with a soil-class attribute (JB number)
+  mapping to the runoff-function parameters. For this event-total model, those curves represent soil losses;
+  a separate time-dependent infiltration model is not assumed.
 
-Use **EPSG:25832** for the current MAAT setup. Align all raster inputs to the topography's CRS, pixel origin,
-cell size, extent and mask; use nearest-neighbour resampling for categorical classes. Resolution is configurable,
-not necessarily 10 m. Every valid simulation cell needs known elevation, cover and soil/function values.
+Use **EPSG:25832** for the current MAAT setup. The engine rasterizes land cover and soil onto the topography grid,
+so they need no alignment. Resolution is configurable, not necessarily the 0.4 m of the terrain model.
+Every valid simulation cell needs known elevation, cover and soil/function values.
 
 Precompute flow directions, depression labels, storage geometry and the spill/merge graph. The initial baseline
 uses independent events with a dry surface; antecedent wetness is represented by the chosen runoff parameters.

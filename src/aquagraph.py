@@ -11,14 +11,17 @@ class Aquagraph:
         self,
         *,
         topography: str | Path,
-        simulation_boundaries: str | Path,
+        simulation_boundaries: str | Path | None = None,
         land_cover: str | Path,
         soil_properties: str | Path,
         runoff_functions: str | Path | None = None,
     ) -> None:
-        """Store input paths; terrain preprocessing is not implemented yet."""
+        """Store input paths; terrain preprocessing is not implemented yet.
+
+        Without simulation_boundaries, the domain is the full topography extent with all edges open.
+        """
         self.topography = Path(topography)
-        self.simulation_boundaries = Path(simulation_boundaries)
+        self.simulation_boundaries = Path(simulation_boundaries) if simulation_boundaries is not None else None
         self.land_cover = Path(land_cover)
         self.soil_properties = Path(soil_properties)
         self.runoff_functions = Path(runoff_functions) if runoff_functions is not None else None

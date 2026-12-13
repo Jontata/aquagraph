@@ -5,6 +5,7 @@ import numpy as np
 
 from depression_map import build_depression_map
 from depression_map.build_depression_map import (
+    _compact_labels,
     build_depression_hierarchy,
     find_spill_edges,
     map_volume_depressions,
@@ -12,6 +13,36 @@ from depression_map.build_depression_map import (
 
 
 class BuildDepressionMapTests(unittest.TestCase):
+    def test_compact_labels_preserve_ids_at_uint16_boundary(self) -> None:
+        for maximum, dtype in ((65535, np.uint16), (65536, np.uint32)):
+            with self.subTest(maximum=maximum):
+                labels = np.array([[0, 1, 65535, maximum]], dtype=np.int64)
+                compact = _compact_labels(labels)
+                self.assertEqual(compact.dtype, dtype)
+                np.testing.assert_array_equal(compact, labels)
+                self.assertLess(compact.nbytes, labels.nbytes)
+        for invalid in (-1, 2**32):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                _compact_labels(np.array([[0, invalid]], dtype=np.int64))
+
+    def test_stored_grids_are_compact_without_rounding_storage_volumes(self) -> None:
+        elevation = np.ma.array(np.ones((5, 5)), mask=False)
+        elevation[2, 2] = 0.123456789
+        elevation.mask[1, 1] = True
+        result = build_depression_map(elevation, minimum_volume_m3=0.1, pixel_area_m2=0.25)
+        self.assertEqual(result.catchment_labels.dtype, np.uint16)
+        self.assertEqual(result.depression_labels.dtype, np.uint16)
+        self.assertEqual(result.depth_at_spill_m.dtype, np.float32)
+        expected_depth = 1 - 0.123456789
+        self.assertEqual(result.depth_at_spill_m[2, 2], np.float32(expected_depth))
+        self.assertTrue(np.isnan(result.depth_at_spill_m[1, 1]))
+        self.assertEqual(result.depth_at_spill_m[0, 0], 0)
+        self.assertEqual(result.watersheds[0].storage_volume_m3, expected_depth * 0.25)
+        grid_bytes = sum(array.nbytes for array in (
+            result.catchment_labels, result.depression_labels, result.depth_at_spill_m,
+        ))
+        self.assertEqual(grid_bytes, elevation.size * 8)
+
     def test_returns_spatial_areas_and_outlet_for_each_watershed(self) -> None:
         elevation = np.full((5, 5), 9.0)
         elevation[2, 2:5] = [0, 2, 1]

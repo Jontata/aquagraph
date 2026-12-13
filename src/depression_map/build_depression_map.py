@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from .capacity_graph import CapacityGraph, SurfaceAreas, build_capacity_graph
+
 
 @dataclass(frozen=True)
 class Watershed:
@@ -26,6 +28,7 @@ class Watershed:
     spillover_point: tuple[int, int]
     spillover_target: tuple[int, int]
     downstream_watershed_id: int
+    surface_areas: SurfaceAreas | None = None
 
 
 @dataclass(frozen=True)
@@ -37,13 +40,14 @@ class DepressionMap:
     Watershed records are ordered by ID; record index equals watershed_id - 1.
     """
 
-    catchment_labels: NDArray[np.int64]
-    depression_labels: NDArray[np.int64]
-    depth_at_spill_m: NDArray[np.float64]
+    catchment_labels: NDArray[np.uint16] | NDArray[np.uint32]
+    depression_labels: NDArray[np.uint16] | NDArray[np.uint32]
+    depth_at_spill_m: NDArray[np.float32]
     valid_mask: NDArray[np.bool_]
     watersheds: tuple[Watershed, ...]
     pixel_area_m2: float
     minimum_volume_m3: float
+    capacity_graph: CapacityGraph
 
 
 def build_depression_map(
@@ -86,15 +90,31 @@ def build_depression_map(
             spillover_target=divmod(target, width),
             downstream_watershed_id=int(catchments[target]),
         ))
+    with np.errstate(over="raise"):
+        stored_depth = mapping.depth_at_spill_m.astype(np.float32)
+    catchment_labels = _compact_labels(mapping.catchment_labels)
+    capacity_graph = build_capacity_graph(
+        hierarchy.elevation, catchment_labels, pixel_area_m2=pixel_area_m2,
+    )
     return DepressionMap(
-        catchment_labels=mapping.catchment_labels,
-        depression_labels=mapping.depression_labels,
-        depth_at_spill_m=mapping.depth_at_spill_m,
+        catchment_labels=catchment_labels,
+        depression_labels=_compact_labels(mapping.depression_labels),
+        depth_at_spill_m=stored_depth,
         valid_mask=np.isfinite(hierarchy.elevation),
         watersheds=tuple(watersheds),
         pixel_area_m2=pixel_area_m2,
         minimum_volume_m3=minimum_volume_m3,
+        capacity_graph=capacity_graph,
     )
+
+
+def _compact_labels(labels: NDArray[np.int64]) -> NDArray[np.uint16] | NDArray[np.uint32]:
+    maximum_id = int(labels.max())
+    if maximum_id > np.iinfo(np.uint32).max or labels.min() < 0:
+        raise ValueError("Watershed labels must fit in uint32.")
+    if maximum_id <= np.iinfo(np.uint16).max:
+        return labels.astype(np.uint16)
+    return labels.astype(np.uint32)
 
 
 @dataclass(frozen=True)

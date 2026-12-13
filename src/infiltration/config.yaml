@@ -1,0 +1,58 @@
+road_widths_m:
+  Lille vej: 5.0
+  Adgangsvej: 4.4
+  Anden vej: 4.8
+  Mellem vej: 5.3
+  Hovedsti: 2.0
+  Mindre sti: 1.8
+  Fordelingsrute: 7.5
+  Cykelsti langs vej: 1.8
+  Stor vej: 6.4
+  Hovedrute: 8.7
+  Cykelbane langs vej: 1.8
+  Fiktiv: null
+
+runoff:
+  method: scs_curve_number
+  sources:
+    curve_numbers: https://en.wikipedia.org/wiki/Runoff_curve_number
+    hydrologic_soil_groups: https://directives.nrcs.usda.gov/sites/default/files2/1749747316/Subpart%20C%20%E2%80%93%20Hydrologic%20Soil%20Groups.pdf
+
+  # Event-total rainfall P and direct runoff Q, not hourly infiltration/drainage.
+  # S = 25400 / CN - 254 (mm); Ia = initial_abstraction_ratio * S.
+  # Q = 0 for P <= Ia; otherwise Q = (P - Ia)^2 / (P - Ia + S).
+  rainfall_depth_unit: mm
+  runoff_depth_unit: mm
+  initial_abstraction_ratio: 0.2
+  antecedent_moisture_condition: II
+
+  # Source-table values for average antecedent moisture.
+  curve_numbers:
+    house: 98
+    street: 98
+    soil_fair_grass_by_hsg:
+      A: 49
+      B: 69
+      C: 79
+      D: 84
+    # Modeling choice: unknown ground produces 100% runoff (CN=100, S=Ia=0).
+    # Q=P, including Q=0 when P=0.
+    unknown: 100
+
+  # Provisional modeling assumptions, NOT an official JB-to-HSG conversion.
+  # Finer soils use deliberately conservative groups; calibrate when possible.
+  soil_hsg_by_jb:
+    1: A
+    2: A
+    3: B
+    4: B
+    5: C
+    6: C
+    7: D
+    11: D
+
+  assumptions:
+    exposed_soil_cover: fair_grass
+    streets: paved
+    # Humus need not be group D when drained or when groundwater is deeper.
+    humus_jb_11: wet_undrained

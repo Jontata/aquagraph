@@ -7,11 +7,15 @@ from unittest.mock import patch
 import geopandas as gpd
 import numpy as np
 import rasterio
+import yaml
 from rasterio.transform import from_origin
-from shapely.geometry import Polygon, box
+from shapely.geometry import LineString, Polygon, box
 
 from aquagraph import Aquagraph
 from depression_map.merge_terrain_surface import merge_terrain_surface
+import infiltration
+from infiltration import add_surface_areas, create_surface_mapping
+from depression_map import build_depression_map
 
 
 class AquagraphInitializationTests(unittest.TestCase):
@@ -34,6 +38,15 @@ class AquagraphInitializationTests(unittest.TestCase):
         gpd.GeoDataFrame(
             geometry=[box(500000.5, 6299999, 500001, 6299999.5)], crs="EPSG:25832",
         ).to_file(self.root / "buildings.gpkg", layer="bygning", driver="GPKG")
+        gpd.GeoDataFrame(
+            {"vejkategori": ["Lille vej"]},
+            geometry=[LineString([(500010, 6300010), (500011, 6300011)])],
+            crs="EPSG:25832",
+        ).to_file(self.root / "buildings.gpkg", layer="vejmidte", driver="GPKG")
+        gpd.GeoDataFrame(
+            {"JB_nr": [6]},
+            geometry=[box(500000, 6299996.5, 500003.5, 6300000)], crs="EPSG:25832",
+        ).to_file(self.root / "soil.geojson", driver="GeoJSON")
 
     def engine(self, **kwargs):
         return Aquagraph(
@@ -57,16 +70,93 @@ class AquagraphInitializationTests(unittest.TestCase):
         self.assertEqual(engine.crs.to_epsg(), 25832)
         self.assertEqual(len(engine.depression_map.watersheds), 1)
         self.assertEqual(engine.depression_map.watersheds[0].storage_volume_m3, 12.5)
+        watershed = engine.depression_map.watersheds[0]
+        self.assertAlmostEqual(watershed.surface_areas.total_area_m2, watershed.catchment_area_m2)
+        self.assertIs(
+            watershed.surface_areas,
+            engine.depression_map.capacity_graph.node(watershed.watershed_id).surface_areas,
+        )
         self.assertEqual(set(self.root.iterdir()), before)
         cached = engine.depression_map
-        with patch("aquagraph.prepare_depression_map", side_effect=AssertionError("Must not rebuild")):
-            with self.assertRaises(NotImplementedError):
-                engine.simulate(52)
+        with (
+            patch("aquagraph.prepare_depression_map", side_effect=AssertionError("Must not rebuild")),
+            patch("pathlib.Path.read_text", side_effect=AssertionError("Must not reload config")),
+            patch("rasterio.open", side_effect=AssertionError("Must not read rasters")),
+        ):
+            depth = engine.simulate(52)
+        self.assertEqual(depth.dtype, np.float32)
+        self.assertEqual(depth.shape, cached.catchment_labels.shape)
+        self.assertGreater(float(depth.max()), 0)
+        self.assertGreater(engine.last_simulation.added_volume_m3, 0)
+        self.assertAlmostEqual(
+            engine.last_simulation.added_volume_m3,
+            engine.last_simulation.retained_volume_m3 + engine.last_simulation.exterior_outflow_m3,
+        )
+        self.assertEqual(set(self.root.iterdir()), before)
         self.assertIs(engine.depression_map, cached)
+
+    def test_calls_start_dry_and_do_not_retain_depth_arrays(self):
+        engine = self.engine()
+        first = engine.simulate(52)
+        reference = weakref.ref(first)
+        expected = first.copy()
+        del first
+        self.assertIsNone(reference())
+        np.testing.assert_array_equal(engine.simulate(0), 0)
+        self.assertEqual(engine.last_simulation.retained_volume_m3, 0)
+        np.testing.assert_array_equal(engine.simulate(52), expected)
+
+    def test_invalid_rainfall_does_not_replace_the_last_successful_result(self):
+        engine = self.engine()
+        self.assertIsNone(engine.last_simulation)
+        engine.simulate(52)
+        result = engine.last_simulation
+        for rainfall in (-1, np.nan, np.inf, -np.inf, True, "52"):
+            with self.subTest(rainfall=rainfall), self.assertRaises(ValueError):
+                engine.simulate(rainfall)
+            self.assertIs(engine.last_simulation, result)
+
+    def test_runoff_override_is_cached_and_controls_event_volumes(self):
+        config = yaml.safe_load(
+            Path(infiltration.__file__).with_name("config.yaml").read_text(encoding="utf-8"),
+        )
+        numbers = config["runoff"]["curve_numbers"]
+        numbers.update(house=100, street=100, unknown=100)
+        numbers["soil_fair_grass_by_hsg"] = dict.fromkeys(("A", "B", "C", "D"), 100)
+        path = self.root / "runoff.yaml"
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        engine = self.engine(runoff_functions=path)
+        path.unlink()
+        engine.simulate(52)
+        expected = sum(w.catchment_area_m2 for w in engine.depression_map.watersheds) * 0.052
+        self.assertAlmostEqual(engine.last_simulation.added_volume_m3, expected)
+
+    def test_storm_runoff_routes_overflow_merges_and_preserves_mass(self):
+        engine = self.engine()
+        depressions = build_depression_map(
+            [[5] * 5, [5, 0, 2, 1, 5], [5] * 5],
+            minimum_volume_m3=0.5, pixel_area_m2=1,
+        )
+        engine.depression_map = add_surface_areas(
+            depressions, np.ones((3, 5), dtype=np.uint8),
+        )
+        depths = engine.simulate(2000)
+        np.testing.assert_array_equal(depths[1], [0, 3, 1, 2, 0])
+        self.assertEqual(engine.last_simulation.added_volume_m3, 6)
+        self.assertEqual(
+            [node.node_id for node in engine.last_simulation.nodes if node.active], [3],
+        )
+        full = engine.simulate(5000)
+        self.assertEqual(engine.last_simulation.added_volume_m3, 15)
+        self.assertEqual(engine.last_simulation.retained_volume_m3, 12)
+        self.assertEqual(engine.last_simulation.exterior_outflow_m3, 3)
+        self.assertEqual(float(full.sum()), 12)
 
     def test_optional_volume_changes_retained_groups(self):
         engine = self.engine(mimimum_depression_volume_m3=13)
         self.assertEqual(engine.depression_map.watersheds, ())
+        np.testing.assert_array_equal(engine.simulate(52), 0)
+        self.assertEqual(engine.last_simulation.retained_volume_m3, 0)
 
     def test_boundaries_crop_before_merging_and_update_transform(self):
         boundaries = self.root / "boundaries.geojson"
@@ -92,6 +182,9 @@ class AquagraphInitializationTests(unittest.TestCase):
         engine = self.engine(simulation_boundaries=boundaries, mimimum_depression_volume_m3=0.1)
         self.assertFalse(engine.depression_map.valid_mask[3, 2])
         self.assertEqual(engine.depression_map.watersheds, ())
+        depth = engine.simulate(52)
+        np.testing.assert_array_equal(np.isnan(depth), ~engine.depression_map.valid_mask)
+        np.testing.assert_array_equal(depth[engine.depression_map.valid_mask], 0)
 
     def test_invalid_volume_is_rejected_before_io(self):
         for value in (0, -1, np.nan, np.inf):
@@ -102,6 +195,7 @@ class AquagraphInitializationTests(unittest.TestCase):
 
     def test_temporary_elevation_is_released_and_raster_handles_are_closed(self):
         elevations = []
+        surface_mappings = []
         readers = []
         original_open = rasterio.open
 
@@ -115,13 +209,22 @@ class AquagraphInitializationTests(unittest.TestCase):
             readers.append(reader)
             return reader
 
+        def track_surface_mapping(*args, **kwargs):
+            mapping = create_surface_mapping(*args, **kwargs)
+            surface_mappings.append(weakref.ref(mapping))
+            return mapping
+
         with (
             patch("utils.prepare_depression_map.merge_terrain_surface", side_effect=track_merge),
             patch("rasterio.open", side_effect=track_open),
+            patch("aquagraph.create_surface_mapping", side_effect=track_surface_mapping),
         ):
             engine = self.engine()
         self.assertEqual(len(elevations), 1)
         self.assertIsNone(elevations[0]())
+        self.assertEqual(len(surface_mappings), 1)
+        self.assertIsNone(surface_mappings[0]())
+        self.assertFalse(hasattr(engine, "surface_mapping"))
         self.assertTrue(readers)
         self.assertTrue(all(reader.closed for reader in readers))
         self.assertFalse(hasattr(engine, "terrain_topography"))

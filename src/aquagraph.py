@@ -3,6 +3,8 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
+from depression_map import WaterAdditionResult, WaterSimulation
+from infiltration import add_surface_areas, create_surface_mapping, load_runoff_model
 from utils.prepare_depression_map import prepare_depression_map
 
 
@@ -25,18 +27,36 @@ class Aquagraph:
         self.soil_properties = Path(soil_properties)
         self.runoff_functions = Path(runoff_functions) if runoff_functions is not None else None
         self.mimimum_depression_volume_m3 = mimimum_depression_volume_m3
+        self._runoff_model = load_runoff_model(self.runoff_functions)
+        self.last_simulation: WaterAdditionResult | None = None
         prepared = prepare_depression_map(
             terrain_topography, surface_topography, self.land_cover,
             simulation_boundaries=simulation_boundaries,
             minimum_volume_m3=mimimum_depression_volume_m3,
         )
-        self.depression_map = prepared.depression_map
+        surface_mapping = create_surface_mapping(
+            self.land_cover, self.soil_properties,
+            transform=prepared.transform, crs=prepared.crs,
+            valid_mask=prepared.depression_map.valid_mask,
+        )
+        self.depression_map = add_surface_areas(prepared.depression_map, surface_mapping)
         self.transform = prepared.transform
         self.crs = prepared.crs
         self.source_shape = prepared.source_shape
         self.pixel_area_m2 = self.depression_map.pixel_area_m2
 
-    # Input for Interventions -> Polygon and how much water is removed per sqm
     def simulate(self, rainfall_mm: float) -> NDArray[np.float32]:
-        """Use cached depression data; rainfall simulation is not implemented."""
-        raise NotImplementedError("Aquagraph rainfall simulation is not implemented yet.")
+        """Simulate one uniform storm starting dry; return depths in metres.
+
+        Uses class-specific event runoff and instantaneous fill/spill/merge.
+        NoData stays NaN. No pond drainage, time stepping or interventions
+        are modeled. last_simulation records the latest successful event's
+        retained volumes and spill/exterior transfers, without caching depths.
+        """
+        graph = self.depression_map.capacity_graph
+        volumes = self._runoff_model.leaf_volumes_m3(graph, rainfall_mm)
+        simulation = WaterSimulation(graph)
+        result = simulation.add_water(volumes)
+        depths = simulation.render_depths()
+        self.last_simulation = result
+        return depths

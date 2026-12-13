@@ -1,8 +1,10 @@
 # aquagraph
 
-Proposed interface for a terrain-based, fill-spill-merge flood engine supplying water-depth maps to MAAT.
-The constructor merges terrain and building elevations and builds an in-memory depression map.
-Rainfall simulation and intervention handling are not implemented yet; `simulate` raises `NotImplementedError`.
+A terrain-based, fill-spill-merge flood engine supplying water-depth maps to MAAT.
+The constructor merges terrain and building elevations, builds an in-memory depression map,
+and summarizes catchment surface classes.
+Independent rainfall events use surface-specific runoff and instantaneous fill/spill/merge.
+Intervention handling is not implemented yet.
 MAAT's in-memory NumPy-to-Hazard adapter
 is implemented.
 
@@ -34,7 +36,7 @@ engine = Aquagraph(
     surface_topography="data/elevation/surface.tif",
     land_cover="data/land_surface/geodanmark.gpkg",
     soil_properties="data/land_surface/soil_jb2019.geojson",
-    runoff_functions="data/runoff_functions.yaml",
+    runoff_functions=None,  # optional YAML override; None uses bundled config
     mimimum_depression_volume_m3=1.0,  # optional, default 1 m3
 )
 depth_m = engine.simulate(rainfall_mm=52.0)
@@ -46,7 +48,7 @@ inside the `land_cover` GeoPackage's `bygning` polygons. Paths are relative to t
 process working directory unless absolute. Initialization reads these inputs,
 merges them without writing files, and caches `engine.depression_map`,
 `engine.transform`, `engine.crs`, and `engine.pixel_area_m2` for reuse by the
-future simulation. Loading, masking and preprocessing live in
+subsequent storms. Loading, masking and preprocessing live in
 `src\utils\prepare_depression_map.py`, not in the engine class.
 Raster handles are closed after reading. Terrain, surface, merged elevation,
 and temporary boundary masks are not retained after depression generation;
@@ -63,10 +65,121 @@ the original raster dimensions. Full 35,000 by 35,000 rasters require substantia
 memory and processing time (far more than the merged elevation's 4.9 GB), so
 supply a local boundary polygon for practical runs.
 
-Soil and optional runoff-function paths are stored for later simulation, not
-processed yet; optional paths default to `None`. The example stops at
-`simulate`, which still raises `NotImplementedError` rather than returning a
-placeholder flood result. Interventions are not part of its signature yet.
+Soil polygons and road/building geometries are also classified on the cropped
+grid during initialization; only their per-catchment areas are retained.
+Runoff parameters are loaded and validated once during initialization.
+The optional `runoff_functions` YAML path overrides the bundled
+`src\infiltration\config.yaml` runoff section; it does not change road widths.
+Missing files, invalid parameters and unsupported methods/units/moisture
+conditions raise errors. Interventions are not part of the signature yet.
+
+## Surface classes and catchment areas
+
+Initialization creates a temporary `uint8` surface-class array in
+`src\infiltration\surface_mapping.py`. It uses the depression grid's exact shape,
+affine transform, CRS and valid mask: the supplied elevation data therefore
+uses 0.4 m cells, without resampling. **No surface TIFF is written.**
+
+Each pixel centre receives exactly one class, with priority:
+
+1. **House**: GeoDanmark `bygning` polygons.
+2. **Street**: `vejmidte` centre lines buffered by half their configured full width.
+3. **Soil**: the remaining ground, classified by `JB_nr` in the soil polygons.
+4. **Unknown**: valid ground without soil coverage.
+
+Widths come from the packaged `src\infiltration\config.yaml` mapping
+`road_widths_m`. Fictitious (`Fiktiv`) segments are ignored. Other encountered
+categories require a finite positive width; missing/null widths raise errors.
+Roads have round buffer end caps. Crossing/duplicate roads and overlapping
+buildings are counted only once. Different soil classes overlapping at exposed
+pixel centres raise an error instead of silently choosing a feature.
+Vectors are reprojected to the grid CRS; road reads include an exterior margin
+so buffered lines just outside the crop can still contribute.
+
+```python
+watershed = engine.depression_map.watersheds[0]
+areas = watershed.surface_areas
+print(areas.house_area_m2, areas.street_area_m2)
+print(areas.soil_areas_m2)  # {JB_nr: exposed soil area in m2}
+print(areas.unknown_area_m2, areas.total_area_m2)
+```
+
+These are areas of the **entire contributing catchment**, not only the wet
+depression footprint. Every capacity node also has `surface_areas`; a leaf
+shares its record with the corresponding watershed, and a merged parent's
+areas sum its two children. Do not sum parent and descendant areas together.
+Apply rainfall inputs to leaves only to avoid counting the same land twice.
+
+For standalone use, the two steps are available separately:
+
+```python
+from infiltration import create_surface_mapping, add_surface_areas
+
+classes = create_surface_mapping(
+    land_cover, soil_properties,
+    transform=transform, crs=crs, valid_mask=depressions.valid_mask,
+)
+depressions = add_surface_areas(depressions, classes)
+del classes
+```
+
+The temporary encoding is 0 = NoData, 1 = unknown, 2 = house, 3 = street,
+and `3 + JB_nr` = soil (integer JB codes 1 through 252).
+`add_surface_areas` returns a new map sharing its existing raster geometry,
+without modifying its inputs or retaining the class array. Aquagraph discards
+that array automatically after reducing it to areas. The extra class raster
+costs one byte per cell temporarily; rasterization/counting scratch arrays
+are tiled, and only small area records remain afterward. Calling the
+NumPy-only `build_depression_map` directly leaves `surface_areas=None` until
+this classification step is requested.
+
+These areas feed the event runoff calculation below. Standing-water
+infiltration, drainage rates and rainfall time stepping are not implemented.
+
+## Event rainfall simulation
+
+`engine.simulate(rainfall_mm=52)` applies spatially uniform total rainfall
+to an initially dry network. Each call is an independent complete event:
+calling it twice does not accumulate water, and zero rainfall returns a dry
+map. Rainfall must be finite and nonnegative.
+
+The SCS curve-number method calculates runoff separately for houses, streets,
+unknown ground and each soil class, using the configured initial abstraction:
+
+```text
+S = 25400 / CN - 254                  # mm
+Ia = initial_abstraction_ratio * S    # default ratio 0.2
+Q = 0                                # when P <= Ia
+Q = (P - Ia)^2 / (P - Ia + S)         # otherwise, mm
+volume = area_m2 * Q / 1000           # m3
+```
+
+Unknown ground has CN 100, hence exactly 100% runoff, including zero rainfall.
+Curve numbers are not averaged: each class's nonlinear runoff is calculated
+before summing its volume. The current soil assumptions and source links are
+documented in the bundled YAML. Overrides use the same `runoff:` schema,
+millimetre units and antecedent moisture condition `II`. Every encountered
+JB class must have configured parameters; missing soil mappings raise errors.
+
+Only leaf catchments receive generated runoff; parent surface areas are not
+counted again. Runoff from valid label-0 cells already drains outside the
+retained network and is not included in its volume accounting. The existing
+`WaterSimulation` routes catchment volumes through fill, spill and merge.
+The returned `float32` raster matches the cached grid, contains depths in
+metres, and preserves NaN at NoData cells. No files are written and no source
+rasters, vectors or configuration are reloaded during simulation.
+
+`engine.last_simulation` is initially `None`, then holds the latest successful
+event's `WaterAdditionResult`: the capacity graph, per-node stored volumes and
+spillovers, retained volume and exterior outflow. Generated catchment runoff
+equals retained volume plus exterior outflow. Invalid calls leave this result
+unchanged. Depth arrays and mutable pool states are not retained by the engine.
+The inverse-curve approximation means raster-integrated water can differ
+slightly from exact network storage.
+
+Runoff losses represent an event's initial abstraction and soil retention,
+not continuing infiltration from standing water. There are no interventions,
+travel times, discharge rates, pond/sewer drainage or persistent event state.
 
 ## Data
 
@@ -172,6 +285,21 @@ Label 0 is not a retained watershed; `valid_mask` distinguishes NoData from
 valid exterior-draining cells. No qualifying groups returns an empty tuple
 and zero label grids.
 
+Returned label grids use `uint16` for IDs through 65,535 and automatically
+fall back to `uint32` above that limit; IDs are never truncated. Stored
+`depth_at_spill_m` uses `float32`, preserving NaN at NoData and zero at dry
+cells. Elevation processing, volume accumulation, and per-watershed storage
+values retain double precision. The three stored grids require 8 bytes per
+pixel with `uint16` labels (12 with `uint32`), rather than 24; `valid_mask`
+adds one byte per pixel. This reduces retained memory, not preprocessing's
+peak memory or the number of cells processed.
+
+The capacity graph additionally retains one `float32` ground-elevation grid
+for optional depth rendering, sharing the existing catchment labels. Including
+`valid_mask`, retained raster geometry therefore costs 13 bytes per pixel
+(17 with `uint32` labels), plus graph records and curve samples. Original
+terrain/surface arrays and raster handles are not retained.
+
 Each watershed contains its depression/catchment areas in m2, storage in m3,
 floor/spill elevations in metres, bottom pixel, spillover pixel (last inside
 its catchment), target pixel (first outside), and `downstream_watershed_id`
@@ -179,6 +307,77 @@ its catchment), target pixel (first outside), and `downstream_watershed_id`
 Spill links can be mutual between neighboring pools: they describe static
 fill-to-spill boundaries, not an acyclic flow graph or a time-dependent
 flash-flood simulation.
+
+### Volume-based capacity graph
+
+`DepressionMap.capacity_graph` contains the runtime binary merge hierarchy.
+Leaves keep their watershed IDs; parent IDs follow their children.
+`graph.node(id)` exposes the parent, two children (or `None` for a leaf),
+capacity, operating levels and spill connection. Parent capacity includes
+child storage: `minimum_volume_m3` is the sum of child capacities, and
+`minimum_level_m` is both the merge and future split level. Both children
+must fill to this level before the parent becomes active. Equal-height
+multiway merges use deterministic binary steps with zero additional storage.
+
+The graph is a forest: exterior-connected pools are not merged into a fake
+storage root. Parent ID 0 marks a terminal pool, and spill target leaf ID 0
+means permanent exterior loss. Other terminal pools can spill through leaves
+of a lower, already exterior-connected pool. `graph.connections` stores the
+lowest saddle and pixel pair for each adjacent leaf pair, including exterior
+connections; each node selects one outgoing connection and its leaf endpoints.
+Connection indices are zero-based; node IDs are one-based.
+
+`graph.storage_curve(id)` provides shared `volume_m3` / `level_m` sample
+arrays and `level_for_volume(volume_m3)`. Curves are piecewise-linear inverse
+storage functions, compressed to **at most 0.01 m water-level error** against
+the exact pixel-derived curve. Bottom, merge and spill endpoints stay exact.
+There is no fixed sample limit; complex pools retain more knots.
+`curve_error_m` reports the verified maximum error for each node.
+
+```python
+from depression_map import WaterSimulation
+
+simulation = WaterSimulation(depressions.capacity_graph)
+result = simulation.add_water({1: 2.5})  # leaf watershed ID -> added m3
+result = simulation.add_water({1: 1.0})  # state persists between calls
+
+for state in result.nodes:
+    node = result.capacity_graph.node(state.node_id)
+    print(node.capacity_m3, state.stored_volume_m3, state.water_level_m)
+    print(state.active, state.spillover_m3)
+
+print(result.retained_volume_m3, result.exterior_outflow_m3)
+depth_m = simulation.render_depths()  # optional float32 raster; NoData is NaN
+```
+
+Additions to any leaf automatically address its active merged parent.
+Overflow fills the receiving pool and activates parents when both children
+are full. Batches process leaf IDs in ascending order, independently of
+dictionary insertion order. Invalid IDs and negative/nonfinite volumes are
+rejected before modifying state. `snapshot()` retrieves the current state
+without adding water; a new `WaterSimulation(graph)` starts dry.
+
+Results include the graph, per-node snapshots, batch added volume/exterior
+loss, total retained volume and cumulative added/exterior volumes. Only
+active nodes have independent water levels. **Sum active nodes only**:
+inactive ancestors still report subtree-inclusive stored volume.
+`spillover_m3` counts this call's transfer across each node's spill; the same
+water can traverse several nodes, so these transfers must not be summed as
+exterior loss. Mass conservation is checked after each addition.
+
+Within retained catchments, the runtime model intentionally ignores internal
+connectivity of absorbed sub-threshold pockets. Its capacities can therefore
+differ from the original connected-footprint `Watershed.storage_volume_m3`
+and `depth_at_spill_m` summaries, which remain unchanged. Runtime levels and
+`render_depths()` consistently use the simplified capacity-graph geometry;
+the latter computes `max(level - ground, 0)` within each active pool only
+when requested. Curve interpolation can introduce the bounded level error,
+so raster-integrated volume need not equal network storage exactly.
+
+The volume backend models instantaneous addition, fill, spill and merge.
+`Aquagraph.simulate` supplies class-specific runoff from independent rainfall
+events. Travel times, discharge rates, standing-water infiltration, water
+removal and runtime splitting are not implemented.
 
 ### Analysis plots
 
@@ -286,7 +485,7 @@ Footprints/depths are **independent filling-to-spill states**, not one
 mass-conserving rainfall event. A shallow pocket attached to a catchment through
 a saddle above its retained spill is not incorrectly inundated. NoData is a
 barrier; a valid component disconnected from all outer edges is rejected.
-`Aquagraph.simulate` remains unimplemented.
+Use `Aquagraph.simulate` for a mass-conserving event after class-specific runoff.
 
 Run the focused tests from the project directory:
 
@@ -377,9 +576,11 @@ MAAT does not currently accept a bare NumPy depth array as its event object.
   called instead of loading flood maps. Map preloading and shared map caches are bypassed.
   The default remains `"maps"` and does not import Aquagraph.
   See the [MAAT configuration example](../maat_rl_rebild/README.md#aquagraph-backend-scaffold).
-- `simulate` still raises `NotImplementedError`. Once it returns a valid depth array, MAAT constructs a
+- `simulate` returns an event depth array. For finite depth arrays, MAAT constructs a
   `climada.hazard.Hazard` directly in memory, validates it and converts its intensity matrix to CSC.
   Existing road-point centroid assignment and depth sampling therefore remain unchanged.
+  Aquagraph preserves NaN at NoData cells, whereas the current MAAT adapter rejects nonfinite
+  arrays; domains containing NoData therefore require adapter masking before use with MAAT.
 - Use hazard type **`RainEvent`**, depth units **`m`**, valid event metadata and spatial centroids.
 - For one event, `hazard.intensity` has shape **`(1, n_centroids)`**: one row for the event, one column per
   centroid, containing depths in metres. The adapter flattens the raster in C (row-major) order and builds

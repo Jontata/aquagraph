@@ -7,10 +7,11 @@ name = "aquagraph"
 version = "0.1.0"
 description = "Terrain-based rainfall flood engine interface for MAAT"
 requires-python = ">=3.10"
-dependencies = ["numpy"]
+dependencies = ["numpy", "rasterio", "geopandas"]
 
 [project.optional-dependencies]
 fetch = ["rasterio", "geopandas"]
+analysis = ["rasterio", "matplotlib", "geopandas", "pyogrio"]
 
 [project.urls]
 Repository = "https://github.com/Jontata/aquagraph"
@@ -18,3 +19,7 @@ Repository = "https://github.com/Jontata/aquagraph"
 [tool.setuptools]
 py-modules = ["aquagraph"]
 package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["depression_map*", "utils*"]

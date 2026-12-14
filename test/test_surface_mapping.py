@@ -12,6 +12,7 @@ from shapely.geometry import LineString, Polygon
 
 from depression_map import build_depression_map
 from infiltration import add_surface_areas, create_surface_mapping
+from infiltration.surface_mapping import SEWERED_HOUSE, SEWERED_STREET
 
 
 class SurfaceMappingTests(unittest.TestCase):
@@ -61,11 +62,23 @@ class SurfaceMappingTests(unittest.TestCase):
             self.soil, driver="GeoJSON",
         )
 
-    def create(self):
+    def create(self, **kwargs):
         return create_surface_mapping(
             self.land_cover, self.soil, transform=self.transform,
             crs=CRS.from_epsg(25832), valid_mask=self.valid, config_path=self.config,
+            **kwargs,
         )
+
+    def write_sewers(self, geometries, existing, planned=None, *, reproject=False):
+        frame = gpd.GeoDataFrame(
+            {"type1201a": existing, "type1201b": planned or existing},
+            geometry=geometries, crs="EPSG:25832",
+        )
+        if reproject:
+            frame = frame.to_crs(4326)
+        path = self.root / "sewers.geojson"
+        frame.to_file(path, driver="GeoJSON")
+        return path
 
     def expected(self):
         expected = np.where(np.indices((6, 6))[1] < 3, 4, 7).astype(np.uint8)
@@ -161,6 +174,64 @@ class SurfaceMappingTests(unittest.TestCase):
         expected[1, 1] = 2
         np.testing.assert_array_equal(self.create(), expected)
 
+    def test_existing_sewer_types_split_only_impervious_pixels_and_ignore_plans(self):
+        baseline = self.expected()
+        for existing in range(1, 7):
+            path = self.write_sewers(
+                [self.cells(0, 6, 0, 6)], [existing],
+                planned=[5 if existing in (1, 2, 4) else 2],
+            )
+            expected = baseline.astype(np.uint16)
+            if existing in (1, 2, 4):
+                expected[baseline == 2] = SEWERED_HOUSE
+                expected[baseline == 3] = SEWERED_STREET
+            with self.subTest(existing=existing):
+                before = set(self.root.iterdir())
+                actual = self.create(sewer_catchments=path)
+                self.assertEqual(actual.dtype, np.uint16)
+                np.testing.assert_array_equal(actual, expected)
+                self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_sewer_boundaries_holes_reprojection_and_tile_size_preserve_exclusive_classes(self):
+        outer = self.cells(0, 6, 0, 4)
+        hole = self.cells(1, 2, 1, 2)
+        polygon = Polygon(outer.exterior.coords, [hole.exterior.coords])
+        path = self.write_sewers([polygon, polygon], [2, 2], reproject=True)
+        expected = self.expected().astype(np.uint16)
+        inside = np.indices(self.valid.shape)[1] < 4
+        inside[1, 1] = False
+        expected[(expected == 2) & inside] = SEWERED_HOUSE
+        expected[(expected == 3) & inside] = SEWERED_STREET
+        with patch("infiltration.surface_mapping._TILE_SIZE", 2):
+            np.testing.assert_array_equal(self.create(sewer_catchments=path), expected)
+
+    def test_sewer_data_outside_grid_leaves_every_surface_nonsewered(self):
+        path = self.write_sewers([self.cells(20, 30, 20, 30)], [2])
+        np.testing.assert_array_equal(self.create(sewer_catchments=path), self.expected())
+
+    def test_sewer_codes_do_not_collide_with_highest_supported_soil_code(self):
+        self.write_soils([self.cells(0, 6, 0, 6)], [252])
+        path = self.write_sewers([self.cells(0, 6, 0, 6)], [2])
+        actual = self.create(sewer_catchments=path)
+        self.assertEqual(actual[0, 0], 255)
+        self.assertEqual(actual[1, 1], SEWERED_HOUSE)
+        self.assertEqual(actual[2, 0], SEWERED_STREET)
+        self.assertEqual(actual[5, 5], 0)
+
+    def test_invalid_missing_or_conflicting_existing_sewer_types_raise(self):
+        for code in (None, 0, 7, 2.5, "2", True):
+            path = self.write_sewers([self.cells(0, 6, 0, 6)], [code])
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, "type1201a"):
+                self.create(sewer_catchments=path)
+        path = self.write_sewers([self.cells(0, 6, 0, 6)] * 2, [2, 5])
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            self.create(sewer_catchments=path)
+        gpd.GeoDataFrame(
+            {"type1201b": [2]}, geometry=[self.cells(0, 6, 0, 6)], crs="EPSG:25832",
+        ).to_file(path, driver="GeoJSON")
+        with self.assertRaisesRegex(ValueError, "type1201a"):
+            self.create(sewer_catchments=path)
+
 
 class SurfaceAreaAggregationTests(unittest.TestCase):
     def setUp(self):
@@ -204,10 +275,32 @@ class SurfaceAreaAggregationTests(unittest.TestCase):
                 watershed.surface_areas.unknown_area_m2, watershed.catchment_area_m2,
             )
 
+    def test_sewered_areas_are_subsets_and_parents_sum_children_without_soil_collision(self):
+        mapping = self.mapping.astype(np.uint16)
+        mapping[1, 1:4] = [SEWERED_HOUSE, SEWERED_STREET, 255]
+        result = add_surface_areas(self.depressions, mapping)
+        first, second = result.watersheds
+        self.assertEqual(first.surface_areas.sewered_house_area_m2, 0.16)
+        self.assertEqual(first.surface_areas.sewered_street_area_m2, 0.16)
+        self.assertEqual(second.surface_areas.soil_areas_m2, {252: 0.16})
+        parent = result.capacity_graph.node(3).surface_areas
+        self.assertEqual(parent.sewered_house_area_m2, 0.16)
+        self.assertEqual(parent.sewered_street_area_m2, 0.16)
+        for node in result.capacity_graph.nodes:
+            areas = node.surface_areas
+            self.assertEqual(areas.nonsewered_house_area_m2, 0)
+            self.assertEqual(areas.nonsewered_street_area_m2, 0)
+            self.assertEqual(areas.house_area_m2, areas.sewered_house_area_m2)
+            self.assertEqual(areas.street_area_m2, areas.sewered_street_area_m2)
+        self.assertAlmostEqual(parent.total_area_m2, 0.48)
+        self.assertIs(first.surface_areas, result.capacity_graph.node(1).surface_areas)
+        np.testing.assert_array_equal(mapping[1], [1, SEWERED_HOUSE, SEWERED_STREET, 255, 1])
+
     def test_shape_dtype_and_nodata_must_match_depressions(self):
         for mapping in (
-            self.mapping[:, :-1], self.mapping.astype(np.uint16),
+            self.mapping[:, :-1], self.mapping.astype(np.int16),
             np.zeros(self.mapping.shape, dtype=np.uint8),
+            np.full(self.mapping.shape, 258, dtype=np.uint16),
         ):
             with self.subTest(shape=mapping.shape, dtype=mapping.dtype), self.assertRaises(ValueError):
                 add_surface_areas(self.depressions, mapping)

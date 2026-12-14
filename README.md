@@ -36,6 +36,7 @@ engine = Aquagraph(
     surface_topography="data/elevation/surface.tif",
     land_cover="data/land_surface/geodanmark.gpkg",
     soil_properties="data/land_surface/soil_jb2019.geojson",
+    sewer_catchments="data/drainage/sewer_catchments.geojson",  # optional
     runoff_functions=None,  # optional YAML override; None uses bundled config
     mimimum_depression_volume_m3=1.0,  # optional, default 1 m3
 )
@@ -53,7 +54,7 @@ subsequent storms. Loading, masking and preprocessing live in
 Raster handles are closed after reading. Terrain, surface, merged elevation,
 and temporary boundary masks are not retained after depression generation;
 the engine keeps only depression results, lightweight grid metadata/settings,
-and GeoDanmark/soil/runoff paths. The grid must use a projected metre CRS.
+and GeoDanmark/soil/sewer/runoff paths. The grid must use a projected metre CRS.
 `mimimum_depression_volume_m3` is optional and defaults to **1 m3**.
 
 Optional `simulation_boundaries` polygons are reprojected, cropped to an
@@ -75,7 +76,8 @@ conditions raise errors. Interventions are not part of the signature yet.
 
 ## Surface classes and catchment areas
 
-Initialization creates a temporary `uint8` surface-class array in
+Initialization creates a temporary `uint8` surface-class array (`uint16` when
+`sewer_catchments` is supplied) in
 `src\infiltration\surface_mapping.py`. It uses the depression grid's exact shape,
 affine transform, CRS and valid mask: the supplied elevation data therefore
 uses 0.4 m cells, without resampling. **No surface TIFF is written.**
@@ -100,6 +102,8 @@ so buffered lines just outside the crop can still contribute.
 watershed = engine.depression_map.watersheds[0]
 areas = watershed.surface_areas
 print(areas.house_area_m2, areas.street_area_m2)
+print(areas.sewered_house_area_m2, areas.nonsewered_house_area_m2)
+print(areas.sewered_street_area_m2, areas.nonsewered_street_area_m2)
 print(areas.soil_areas_m2)  # {JB_nr: exposed soil area in m2}
 print(areas.unknown_area_m2, areas.total_area_m2)
 ```
@@ -110,6 +114,46 @@ shares its record with the corresponding watershed, and a merged parent's
 areas sum its two children. Do not sum parent and descendant areas together.
 Apply rainfall inputs to leaves only to avoid counting the same land twice.
 
+### Sewer-status subdivision
+
+The optional `sewer_catchments` input takes Plandata sewer-catchment polygons.
+Existing `type1201a`, **not planned `type1201b`**, controls the subdivision:
+
+| Existing type | Roofs and streets |
+| --- | --- |
+| 1: combined wastewater/stormwater | Sewered |
+| 2: separate wastewater and stormwater | Sewered |
+| 4: stormwater-only | Sewered |
+| 3: wastewater-only | Nonsewered for stormwater |
+| 5: unsewered | Nonsewered |
+| 6: other, or outside all supplied polygons | Nonsewered by modeling choice |
+
+The existing/planned distinction is confirmed by the
+[municipal Plandata layer legend](https://gis.kolding.dk/agspub/rest/services/gisMiljoe/SpildevandKloakomraader/FeatureServer/12):
+`type1201a=1,type1201b=2` is labeled combined, planned separate;
+`5,2` is labeled a new area for future separate sewerage. Completion years do
+not automatically turn a planned system into an existing one.
+[Plandata's guidance](https://www.plandata.dk/vejledning-til-andre-plantyper/sektorplaner/spildevandsplaner-ny-model)
+also cautions that these polygons describe the status properties should have
+under municipal plans, not a survey of individual connections.
+
+Both roads and roofs are assumed connected inside stormwater-served polygons,
+including stormwater-only areas. This is a **polygon-based approximation**, not
+proof that a particular inlet or downpipe is connected. Without a sewer input,
+no sewer connections are assumed and all house/street areas remain nonsewered.
+Missing or invalid existing type codes raise errors. Overlapping polygons with
+conflicting sewer-status classifications on house/street pixel centres also
+raise errors; duplicate or same-status polygons are harmless.
+
+`house_area_m2` and `street_area_m2` remain **totals** for compatibility.
+Their `sewered_*` fields are subsets, and their `nonsewered_*` properties are
+the complementary areas. Do not add these subsets to the totals again.
+Soil and unknown-ground classes are unchanged. The subdivision is attached to
+every watershed and capacity node, with parent counts summed from children.
+Runoff uses separate configurable curve numbers for sewered and nonsewered
+roofs/streets (see below). Sewer effects are represented only by these effective
+curve numbers, not by pipe capacities or a separate water-removal process.
+
 For standalone use, the two steps are available separately:
 
 ```python
@@ -118,17 +162,21 @@ from infiltration import create_surface_mapping, add_surface_areas
 classes = create_surface_mapping(
     land_cover, soil_properties,
     transform=transform, crs=crs, valid_mask=depressions.valid_mask,
+    sewer_catchments=sewer_catchments,  # optional path; omit for the old mapping
 )
 depressions = add_surface_areas(depressions, classes)
 del classes
 ```
 
-The temporary encoding is 0 = NoData, 1 = unknown, 2 = house, 3 = street,
-and `3 + JB_nr` = soil (integer JB codes 1 through 252).
+The temporary encoding is 0 = NoData, 1 = unknown, 2 = nonsewered house,
+3 = nonsewered street, and `3 + JB_nr` = soil (integer JB codes 1 through 252).
+With sewer data, 256 = sewered house and 257 = sewered street; the `uint16`
+encoding preserves all existing soil codes without collisions.
 `add_surface_areas` returns a new map sharing its existing raster geometry,
 without modifying its inputs or retaining the class array. Aquagraph discards
 that array automatically after reducing it to areas. The extra class raster
-costs one byte per cell temporarily; rasterization/counting scratch arrays
+costs one byte per cell temporarily without sewer data, or two with it;
+rasterization/counting scratch arrays
 are tiled, and only small area records remain afterward. Calling the
 NumPy-only `build_depression_map` directly leaves `surface_areas=None` until
 this classification step is requested.
@@ -138,13 +186,18 @@ infiltration, drainage rates and rainfall time stepping are not implemented.
 
 ## Event rainfall simulation
 
-`engine.simulate(rainfall_mm=52)` applies spatially uniform total rainfall
-to an initially dry network. Each call is an independent complete event:
+`engine.simulate(rainfall_mm=52)` applies caller-supplied, spatially uniform
+total rainfall to an initially dry network and returns one approximate
+peak-flood state. **The library does not sample rainfall, select return periods,
+or convert an X-year event to rainfall depth.** The caller supplies only the
+rainfall amount in mm; there is no duration input or time stepping.
+Each call is an independent complete event:
 calling it twice does not accumulate water, and zero rainfall returns a dry
 map. Rainfall must be finite and nonnegative.
 
-The SCS curve-number method calculates runoff separately for houses, streets,
-unknown ground and each soil class, using the configured initial abstraction:
+The SCS curve-number method calculates runoff separately for sewered roofs,
+nonsewered roofs, sewered streets, nonsewered streets, unknown ground and each
+soil class, using the configured initial abstraction:
 
 ```text
 S = 25400 / CN - 254                  # mm
@@ -161,6 +214,30 @@ documented in the bundled YAML. Overrides use the same `runoff:` schema,
 millimetre units and antecedent moisture condition `II`. Every encountered
 JB class must have configured parameters; missing soil mappings raise errors.
 
+The bundled `runoff.curve_numbers` uses:
+
+| Key | Surface class | CN |
+| --- | --- | --- |
+| `house` | Nonsewered roofs | 98 |
+| `street` | Nonsewered streets | 98 |
+| `sewered_house` | Sewered roofs | 85 |
+| `sewered_street` | Sewered streets | 85 |
+
+**CN85 is an uncalibrated, provisional effective value**, not a literature
+value for sewer-connected asphalt/roofs or measured sewer performance.
+It combines surface losses and assumed sewer diversion. At 52 mm rainfall,
+CN85 produces about 21.08 mm surface runoff versus 46.26 mm for CN98.
+Both values can be adjusted independently for sewered roofs and streets.
+Custom runoff YAML files must include `sewered_house` and `sewered_street`;
+missing, nonfinite or out-of-range curve numbers raise errors.
+
+Runoff uses the disjoint sewered and nonsewered areas, never both a total and
+its subsets. A sewered area must be finite and between zero and its surface
+total. Without `sewer_catchments`, all roofs/streets retain the nonsewered
+classification. There is **no additional sewer allowance or deduction**.
+The reduced runoff is assumed not to enter the modeled surface pools:
+local sewer outfalls and sewer backflow are not routed.
+
 Only leaf catchments receive generated runoff; parent surface areas are not
 counted again. Runoff from valid label-0 cells already drains outside the
 retained network and is not included in its volume accounting. The existing
@@ -171,14 +248,18 @@ rasters, vectors or configuration are reloaded during simulation.
 
 `engine.last_simulation` is initially `None`, then holds the latest successful
 event's `WaterAdditionResult`: the capacity graph, per-node stored volumes and
-spillovers, retained volume and exterior outflow. Generated catchment runoff
-equals retained volume plus exterior outflow. Invalid calls leave this result
+spillovers, retained volume and exterior outflow. Generated **surface**
+catchment runoff, after the class-specific effective CN losses, equals retained
+volume plus exterior outflow. Sewer diversion is not counted again as
+`exterior_outflow_m3`. Invalid calls leave this result
 unchanged. Depth arrays and mutable pool states are not retained by the engine.
 The inverse-curve approximation means raster-integrated water can differ
 slightly from exact network storage.
 
-Runoff losses represent an event's initial abstraction and soil retention,
-not continuing infiltration from standing water. There are no interventions,
+Runoff losses represent an event's initial abstraction and retention, plus
+implicit sewer diversion in the effective sewered CNs, not continuing
+infiltration from standing water. This is a static peak-flood approximation,
+not a computed hydraulic peak or damage estimate. There are no interventions,
 travel times, discharge rates, pond/sewer drainage or persistent event state.
 
 ## Data

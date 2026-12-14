@@ -20,12 +20,22 @@ class SpillConnection:
 
 @dataclass(frozen=True)
 class SurfaceAreas:
-    """Exclusive catchment areas; soil keys are JB_nr codes, all values in m2."""
+    """Catchment areas in m2; sewered areas are subsets of house/street totals."""
 
     house_area_m2: float
     street_area_m2: float
     soil_areas_m2: dict[int, float]
     unknown_area_m2: float
+    sewered_house_area_m2: float = 0.0
+    sewered_street_area_m2: float = 0.0
+
+    @property
+    def nonsewered_house_area_m2(self) -> float:
+        return self.house_area_m2 - self.sewered_house_area_m2
+
+    @property
+    def nonsewered_street_area_m2(self) -> float:
+        return self.street_area_m2 - self.sewered_street_area_m2
 
     @property
     def total_area_m2(self) -> float:

@@ -55,9 +55,11 @@ class CurveNumberRunoff:
     unknown_curve_number: float
     soil_curve_numbers: dict[int, float]
     initial_abstraction_ratio: float
+    sewered_house_curve_number: float
+    sewered_street_curve_number: float
 
     def leaf_volumes_m3(self, graph: CapacityGraph, rainfall_mm: float) -> dict[int, float]:
-        """Calculate each leaf independently; never rain on parent areas again."""
+        """Partition leaf areas before runoff; sewer effects use effective CNs."""
         rainfall = _number(rainfall_mm, "rainfall_mm")
         if rainfall < 0:
             raise ValueError("rainfall_mm must be nonnegative.")
@@ -66,7 +68,9 @@ class CurveNumberRunoff:
                 rainfall, cn, initial_abstraction_ratio=self.initial_abstraction_ratio,
             )
             for cn in (
-                self.house_curve_number, self.street_curve_number, self.unknown_curve_number,
+                self.house_curve_number, self.sewered_house_curve_number,
+                self.street_curve_number, self.sewered_street_curve_number,
+                self.unknown_curve_number,
             )
         ]
         soil_depths = {
@@ -85,10 +89,20 @@ class CurveNumberRunoff:
                 raise ValueError(
                     f"Leaf {node.node_id} has no configured runoff parameters for JB {sorted(missing)}."
                 )
-            contributions = list(zip(
-                (areas.house_area_m2, areas.street_area_m2, areas.unknown_area_m2),
-                surface_depths,
-            ))
+            contributions = [(areas.unknown_area_m2, surface_depths[4])]
+            for name, total_area, sewered_area, depths in (
+                ("house", areas.house_area_m2, areas.sewered_house_area_m2, surface_depths[:2]),
+                ("street", areas.street_area_m2, areas.sewered_street_area_m2, surface_depths[2:4]),
+            ):
+                total = _number(total_area, f"Leaf {node.node_id} {name} area")
+                sewered = _number(sewered_area, f"Leaf {node.node_id} sewered {name} area")
+                if total < 0:
+                    raise ValueError(f"Leaf {node.node_id} surface areas must be nonnegative.")
+                if not 0 <= sewered <= total:
+                    raise ValueError(
+                        f"Leaf {node.node_id} sewered {name} area must be between 0 and its total."
+                    )
+                contributions.extend(((total - sewered, depths[0]), (sewered, depths[1])))
             contributions.extend(
                 (area, soil_depths[jb]) for jb, area in areas.soil_areas_m2.items()
             )
@@ -147,4 +161,10 @@ def load_runoff_model(config_path: str | Path | None = None) -> CurveNumberRunof
         unknown_curve_number=_curve_number(numbers.get("unknown"), "Unknown-ground curve number"),
         soil_curve_numbers=soil_numbers,
         initial_abstraction_ratio=ratio,
+        sewered_house_curve_number=_curve_number(
+            numbers.get("sewered_house"), "Sewered house curve number",
+        ),
+        sewered_street_curve_number=_curve_number(
+            numbers.get("sewered_street"), "Sewered street curve number",
+        ),
     )

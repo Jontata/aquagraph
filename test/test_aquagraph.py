@@ -14,7 +14,7 @@ from shapely.geometry import LineString, Polygon, box
 from aquagraph import Aquagraph
 from depression_map.merge_terrain_surface import merge_terrain_surface
 import infiltration
-from infiltration import add_surface_areas, create_surface_mapping
+from infiltration import add_surface_areas, create_surface_mapping, curve_number_runoff_mm
 from depression_map import build_depression_map
 
 
@@ -105,6 +105,58 @@ class AquagraphInitializationTests(unittest.TestCase):
         np.testing.assert_array_equal(engine.simulate(0), 0)
         self.assertEqual(engine.last_simulation.retained_volume_m3, 0)
         np.testing.assert_array_equal(engine.simulate(52), expected)
+
+    def test_sewer_input_reduces_event_runoff_without_retaining_raster_or_reloading(self):
+        baseline = self.engine()
+        path = self.root / "sewers.geojson"
+        gpd.GeoDataFrame(
+            {"type1201a": [2], "type1201b": [5]},
+            geometry=[box(500000, 6299996.5, 500003.5, 6300000)], crs="EPSG:25832",
+        ).to_file(path, driver="GeoJSON")
+        references = []
+
+        def track_mapping(*args, **kwargs):
+            mapping = create_surface_mapping(*args, **kwargs)
+            references.append(weakref.ref(mapping))
+            return mapping
+
+        with patch("aquagraph.create_surface_mapping", side_effect=track_mapping):
+            engine = self.engine(sewer_catchments=path)
+        self.assertIsNone(references[0]())
+        self.assertEqual(engine.sewer_catchments, path)
+        for watershed, original in zip(
+            engine.depression_map.watersheds, baseline.depression_map.watersheds,
+        ):
+            areas = watershed.surface_areas
+            self.assertGreater(areas.sewered_house_area_m2, 0)
+            self.assertEqual(areas.sewered_house_area_m2, areas.house_area_m2)
+            self.assertEqual(areas.nonsewered_house_area_m2, 0)
+            self.assertEqual(areas.house_area_m2, original.surface_areas.house_area_m2)
+            self.assertEqual(areas.total_area_m2, original.surface_areas.total_area_m2)
+        path.unlink()
+        with patch("geopandas.read_file", side_effect=AssertionError("Must not reload sewers")):
+            depth = engine.simulate(52)
+        baseline.simulate(52)
+        sewered_area = sum(
+            w.surface_areas.sewered_house_area_m2 + w.surface_areas.sewered_street_area_m2
+            for w in engine.depression_map.watersheds
+        )
+        reduction = sewered_area * (
+            curve_number_runoff_mm(52, 98) - curve_number_runoff_mm(52, 85)
+        ) / 1000
+        self.assertGreater(reduction, 0)
+        self.assertAlmostEqual(
+            baseline.last_simulation.added_volume_m3 - engine.last_simulation.added_volume_m3,
+            reduction,
+        )
+        self.assertAlmostEqual(
+            engine.last_simulation.added_volume_m3,
+            engine.last_simulation.retained_volume_m3 + engine.last_simulation.exterior_outflow_m3,
+        )
+        self.assertEqual(depth.dtype, np.float32)
+        self.assertEqual(depth.shape, engine.depression_map.catchment_labels.shape)
+        np.testing.assert_array_equal(engine.simulate(0), 0)
+        np.testing.assert_array_equal(engine.simulate(52), depth)
 
     def test_invalid_rainfall_does_not_replace_the_last_successful_result(self):
         engine = self.engine()

@@ -26,10 +26,20 @@ runoff:
   initial_abstraction_ratio: 0.2
   antecedent_moisture_condition: II
 
-  # Source-table values for average antecedent moisture.
+  # Rainfall depth is supplied by the caller, not sampled by this library.
+  # Source-table values use average antecedent moisture; sewered values below
+  # are separate, uncalibrated modeling assumptions, not source-table values.
   curve_numbers:
+    # Nonsewered impervious surfaces.
     house: 98
     street: 98
+    # Effective CNs combine surface losses and diversion by sewers.
+    # CN85 is a provisional starting point for both roofs and streets:
+    # at P=52 mm it produces about 21.08 mm surface runoff (CN98: 46.26 mm).
+    # Not measured pipe capacity or physical roof/asphalt permeability.
+    # No extra sewer allowance, duration, time stepping or return-period model.
+    sewered_house: 85
+    sewered_street: 85
     soil_fair_grass_by_hsg:
       A: 49
       B: 69

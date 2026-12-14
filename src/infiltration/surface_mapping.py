@@ -20,6 +20,8 @@ UNKNOWN = 1
 HOUSE = 2
 STREET = 3
 SOIL_OFFSET = 3
+SEWERED_HOUSE = 256
+SEWERED_STREET = 257
 _TILE_SIZE = 512
 
 
@@ -99,7 +101,8 @@ def create_surface_mapping(
     crs: CRS,
     valid_mask: NDArray[np.bool_],
     config_path: str | Path | None = None,
-) -> NDArray[np.uint8]:
+    sewer_catchments: str | Path | None = None,
+) -> NDArray[np.uint8] | NDArray[np.uint16]:
     """Return temporary classes on the exact depression grid, without file I/O writes.
 
     Classes: 0 NoData, 1 unknown soil, 2 house, 3 street, 3 + JB_nr soil.
@@ -109,6 +112,13 @@ def create_surface_mapping(
     Road buffers use half the configured full width, with round end caps.
     Uncovered valid ground remains unknown; conflicting exposed soil types
     raise an error instead of depending on feature order.
+
+    With sewer_catchments, use a temporary uint16 grid: 2/3 are nonsewered
+    house/street and 256/257 are sewered house/street, preserving soil codes.
+    Existing Plandata type1201a 1, 2 and 4 imply stormwater sewer service for
+    both roofs and roads. Types 3, 5, 6 and uncovered areas count as nonsewered.
+    Planned type1201b and completion years never establish a connection.
+    Without sewer data, no sewer connections are assumed and dtype is uint8.
     """
     if (
         valid_mask.ndim != 2 or not valid_mask.size
@@ -156,15 +166,41 @@ def create_surface_mapping(
         raise ValueError("Soil JB_nr values must be integers from 1 through 252.")
     soils = soils.assign(JB_nr=soil_numbers.astype(np.uint16))
     soil_groups = list(soils.groupby("JB_nr"))
-    result = np.empty(valid_mask.shape, dtype=np.uint8)
+    sewers = None
+    nonsewers = None
+    if sewer_catchments is not None:
+        catchments = _read_features(
+            sewer_catchments, layer=None, columns=["type1201a"], region=region, crs=crs,
+            geometry_types=("Polygon", "MultiPolygon"),
+        )
+        sewer_types = catchments["type1201a"]
+        if sewer_types.isna().any() or not sewer_types.isin((1, 2, 3, 4, 5, 6)).all():
+            raise ValueError("Existing sewer type1201a must contain integer codes 1 through 6.")
+        if not sewer_types.empty and sewer_types.dtype.kind not in "iu":
+            raise ValueError("Existing sewer type1201a must contain integer codes 1 through 6.")
+        served = sewer_types.isin((1, 2, 4))
+        sewers = catchments.loc[served]
+        nonsewers = catchments.loc[~served]
+    dtype = np.uint16 if sewer_catchments is not None else np.uint8
+    result = np.empty(valid_mask.shape, dtype=dtype)
     for row in range(0, height, _TILE_SIZE):
         for col in range(0, width, _TILE_SIZE):
             valid = valid_mask[row:row + _TILE_SIZE, col:col + _TILE_SIZE]
             tile_transform = transform * Affine.translation(col, row)
             tile_region = _grid_polygon(tile_transform, *valid.shape)
-            tile = np.where(valid, UNKNOWN, NODATA).astype(np.uint8)
+            tile = np.where(valid, UNKNOWN, NODATA).astype(dtype)
             tile[valid & _coverage(roads, tile_region, tile_transform, valid.shape)] = STREET
             tile[valid & _coverage(houses, tile_region, tile_transform, valid.shape)] = HOUSE
+            if sewers is not None and nonsewers is not None:
+                connected = _coverage(sewers, tile_region, tile_transform, valid.shape)
+                impervious = (tile == HOUSE) | (tile == STREET)
+                if np.any(
+                    impervious & connected
+                    & _coverage(nonsewers, tile_region, tile_transform, valid.shape)
+                ):
+                    raise ValueError("Conflicting existing sewer types overlap on house/street pixels.")
+                tile[(tile == HOUSE) & connected] = SEWERED_HOUSE
+                tile[(tile == STREET) & connected] = SEWERED_STREET
             exposed = tile == UNKNOWN
             for jb_nr, group in soil_groups:
                 covered = exposed & _coverage(group, tile_region, tile_transform, valid.shape)
@@ -178,7 +214,7 @@ def create_surface_mapping(
 
 def add_surface_areas(
     depressions: DepressionMap,
-    surface_mapping: NDArray[np.uint8],
+    surface_mapping: NDArray[np.uint8] | NDArray[np.uint16],
 ) -> DepressionMap:
     """Consume class cells into exclusive m2 summaries; retain no class raster.
 
@@ -189,11 +225,13 @@ def add_surface_areas(
     """
     if (
         surface_mapping.shape != depressions.catchment_labels.shape
-        or surface_mapping.dtype != np.uint8
+        or surface_mapping.dtype not in (np.dtype(np.uint8), np.dtype(np.uint16))
     ):
-        raise ValueError("Surface classes must be a uint8 array matching the depression grid.")
+        raise ValueError("Surface classes must be a uint8/uint16 array matching the depression grid.")
+    if np.any(surface_mapping > SEWERED_STREET):
+        raise ValueError("Surface classes must use codes 0 through 257.")
     graph = depressions.capacity_graph
-    class_count = max(STREET, int(surface_mapping.max())) + 1
+    class_count = SEWERED_STREET + 1
     counts = np.zeros((len(graph.nodes) + 1, class_count), dtype=np.int64)
     height, width = surface_mapping.shape
     for row in range(0, height, _TILE_SIZE):
@@ -214,14 +252,16 @@ def add_surface_areas(
         node_counts = counts[node.node_id]
         area = depressions.pixel_area_m2
         areas[node.node_id] = SurfaceAreas(
-            house_area_m2=float(node_counts[HOUSE] * area),
-            street_area_m2=float(node_counts[STREET] * area),
+            house_area_m2=float((node_counts[HOUSE] + node_counts[SEWERED_HOUSE]) * area),
+            street_area_m2=float((node_counts[STREET] + node_counts[SEWERED_STREET]) * area),
             soil_areas_m2={
                 soil_class - SOIL_OFFSET: float(node_counts[soil_class] * area)
-                for soil_class in range(SOIL_OFFSET + 1, class_count)
+                for soil_class in range(SOIL_OFFSET + 1, SEWERED_HOUSE)
                 if node_counts[soil_class]
             },
             unknown_area_m2=float(node_counts[UNKNOWN] * area),
+            sewered_house_area_m2=float(node_counts[SEWERED_HOUSE] * area),
+            sewered_street_area_m2=float(node_counts[SEWERED_STREET] * area),
         )
     return replace(
         depressions,

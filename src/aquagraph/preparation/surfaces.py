@@ -5,7 +5,6 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
-import yaml
 from numpy.typing import NDArray
 from rasterio import Affine
 from rasterio.crs import CRS
@@ -13,7 +12,8 @@ from rasterio.features import rasterize
 from rasterio.warp import transform_bounds
 from shapely.geometry import Polygon
 
-from depression_map import DepressionMap, SurfaceAreas
+from ..config import load_road_widths
+from ..terrain import DepressionMap, SurfaceAreas
 
 NODATA = 0
 UNKNOWN = 1
@@ -56,25 +56,6 @@ def _read_features(
         raise ValueError(f"{path}: {layer or 'features'} contain invalid or unsupported geometries.")
     features = features.to_crs(crs)
     return features.loc[features.intersects(region)].copy()
-
-
-def _road_widths(config_path: str | Path | None) -> dict[str, float]:
-    path = Path(config_path) if config_path is not None else Path(__file__).with_name("config.yaml")
-    config = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(config, dict) or not isinstance(config.get("road_widths_m"), dict):
-        raise ValueError("Surface config must contain a road_widths_m mapping.")
-    widths = {}
-    for category, value in config["road_widths_m"].items():
-        if category == "Fiktiv" or value is None:
-            continue
-        if (
-            not isinstance(category, str) or isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not np.isfinite(value) or value <= 0
-        ):
-            raise ValueError(f"Road width for {category!r} must be finite and positive.")
-        widths[category] = float(value)
-    return widths
 
 
 def _coverage(
@@ -133,7 +114,7 @@ def create_surface_mapping(
         or abs(transform.a * transform.e - transform.b * transform.d) == 0
     ):
         raise ValueError("Surface mapping requires a finite, nondegenerate grid transform.")
-    widths = _road_widths(config_path)
+    widths = load_road_widths(config_path)
     height, width = valid_mask.shape
     region = _grid_polygon(transform, height, width)
     houses = _read_features(

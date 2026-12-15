@@ -1,4 +1,4 @@
-"""Binary pool hierarchy and error-bounded volume-to-level storage curves."""
+"""Static binary pool capacities and error-bounded volume-to-level curves."""
 
 import math
 from dataclasses import dataclass

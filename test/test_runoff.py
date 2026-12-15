@@ -8,9 +8,10 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-import infiltration
-from depression_map import SurfaceAreas, build_depression_map
-from infiltration import add_surface_areas, curve_number_runoff_mm, load_runoff_model
+from aquagraph.config import DEFAULT_CONFIG_PATH, load_runoff_model
+from aquagraph.preparation.surfaces import add_surface_areas
+from aquagraph.runoff import curve_number_runoff_mm
+from aquagraph.terrain import SurfaceAreas, build_depression_map
 
 
 class CurveNumberTests(unittest.TestCase):
@@ -165,7 +166,7 @@ class RunoffConfigurationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name) / "runoff.yaml"
         self.config = yaml.safe_load(
-            Path(infiltration.__file__).with_name("config.yaml").read_text(encoding="utf-8"),
+            DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"),
         )
 
     def test_override_uses_its_curve_numbers_groups_and_abstraction_ratio(self):

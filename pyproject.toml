@@ -17,12 +17,11 @@ analysis = ["rasterio", "matplotlib", "geopandas", "pyogrio"]
 Repository = "https://github.com/Jontata/aquagraph"
 
 [tool.setuptools]
-py-modules = ["aquagraph"]
 package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["depression_map*", "utils*", "infiltration*"]
+include = ["aquagraph*"]
 
 [tool.setuptools.package-data]
-infiltration = ["config.yaml"]
+aquagraph = ["defaults.yaml"]

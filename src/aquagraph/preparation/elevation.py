@@ -1,4 +1,4 @@
-"""Combine surface elevations inside buildings with terrain everywhere else."""
+"""Load terrain elevations, selecting surface elevations inside buildings."""
 
 from collections.abc import Iterator
 from pathlib import Path

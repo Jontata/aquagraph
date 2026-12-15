@@ -16,7 +16,7 @@ from rasterio.warp import transform_bounds
 from rasterio.windows import Window, from_bounds
 from shapely.geometry import box
 
-from depression_map.build_depression_map import (
+from aquagraph.terrain.hierarchy import (
     build_depression_hierarchy,
     find_spill_edges,
     map_volume_depressions,

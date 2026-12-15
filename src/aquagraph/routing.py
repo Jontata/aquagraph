@@ -7,7 +7,8 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from .capacity_graph import CapacityGraph
+from .rendering import render_depths
+from .terrain.capacity import CapacityGraph
 
 
 @dataclass(frozen=True)
@@ -175,25 +176,5 @@ class WaterSimulation:
         )
 
     def render_depths(self) -> NDArray[np.float32]:
-        """Materialize a depth raster only on demand; NoData stays NaN.
-
-        Pixels within each retained catchment are treated as one simple pool,
-        intentionally ignoring the connectivity of sub-threshold pockets.
-        """
-        state = self.snapshot()
-        levels = np.zeros(self.capacity_graph.leaf_count + 1, dtype=np.float64)
-        for leaf in range(1, levels.size):
-            level = state.nodes[self._active_pool(leaf) - 1].water_level_m
-            if level is None:
-                raise RuntimeError("An active pool must have a water level.")
-            levels[leaf] = level
-        ground = self.capacity_graph.ground_elevation_m
-        labels = self.capacity_graph.leaf_labels
-        retained = labels > 0
-        depth = np.zeros(ground.shape, dtype=np.float32)
-        with np.errstate(over="raise"):
-            depth[retained] = np.maximum(
-                levels[labels[retained]] - ground[retained], 0,
-            ).astype(np.float32)
-        depth[~np.isfinite(ground)] = np.nan
-        return depth
+        """Render the current state; use rendering.render_depths for a saved result."""
+        return render_depths(self.snapshot())

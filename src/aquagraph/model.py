@@ -3,9 +3,10 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from depression_map import WaterAdditionResult, WaterSimulation
-from infiltration import add_surface_areas, create_surface_mapping, load_runoff_model
-from utils.prepare_depression_map import prepare_depression_map
+from .config import load_runoff_model
+from .preparation import prepare_landscape
+from .rendering import render_depths
+from .routing import WaterAdditionResult, WaterSimulation
 
 
 class Aquagraph:
@@ -31,18 +32,14 @@ class Aquagraph:
         self.mimimum_depression_volume_m3 = mimimum_depression_volume_m3
         self._runoff_model = load_runoff_model(self.runoff_functions)
         self.last_simulation: WaterAdditionResult | None = None
-        prepared = prepare_depression_map(
+        prepared = prepare_landscape(
             terrain_topography, surface_topography, self.land_cover,
+            soil_properties=self.soil_properties,
+            sewer_catchments=self.sewer_catchments,
             simulation_boundaries=simulation_boundaries,
             minimum_volume_m3=mimimum_depression_volume_m3,
         )
-        surface_mapping = create_surface_mapping(
-            self.land_cover, self.soil_properties,
-            transform=prepared.transform, crs=prepared.crs,
-            valid_mask=prepared.depression_map.valid_mask,
-            sewer_catchments=self.sewer_catchments,
-        )
-        self.depression_map = add_surface_areas(prepared.depression_map, surface_mapping)
+        self.depression_map = prepared.depression_map
         self.transform = prepared.transform
         self.crs = prepared.crs
         self.source_shape = prepared.source_shape
@@ -61,6 +58,6 @@ class Aquagraph:
         volumes = self._runoff_model.leaf_volumes_m3(graph, rainfall_mm)
         simulation = WaterSimulation(graph)
         result = simulation.add_water(volumes)
-        depths = simulation.render_depths()
+        depths = render_depths(result)
         self.last_simulation = result
         return depths

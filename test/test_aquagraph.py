@@ -12,10 +12,11 @@ from rasterio.transform import from_origin
 from shapely.geometry import LineString, Polygon, box
 
 from aquagraph import Aquagraph
-from depression_map.merge_terrain_surface import merge_terrain_surface
-import infiltration
-from infiltration import add_surface_areas, create_surface_mapping, curve_number_runoff_mm
-from depression_map import build_depression_map
+from aquagraph.config import DEFAULT_CONFIG_PATH
+from aquagraph.preparation.elevation import merge_terrain_surface
+from aquagraph.preparation.surfaces import add_surface_areas, create_surface_mapping
+from aquagraph.runoff import curve_number_runoff_mm
+from aquagraph.terrain import build_depression_map
 
 
 class AquagraphInitializationTests(unittest.TestCase):
@@ -79,7 +80,7 @@ class AquagraphInitializationTests(unittest.TestCase):
         self.assertEqual(set(self.root.iterdir()), before)
         cached = engine.depression_map
         with (
-            patch("aquagraph.prepare_depression_map", side_effect=AssertionError("Must not rebuild")),
+            patch("aquagraph.model.prepare_landscape", side_effect=AssertionError("Must not rebuild")),
             patch("pathlib.Path.read_text", side_effect=AssertionError("Must not reload config")),
             patch("rasterio.open", side_effect=AssertionError("Must not read rasters")),
         ):
@@ -120,7 +121,7 @@ class AquagraphInitializationTests(unittest.TestCase):
             references.append(weakref.ref(mapping))
             return mapping
 
-        with patch("aquagraph.create_surface_mapping", side_effect=track_mapping):
+        with patch("aquagraph.preparation.landscape.create_surface_mapping", side_effect=track_mapping):
             engine = self.engine(sewer_catchments=path)
         self.assertIsNone(references[0]())
         self.assertEqual(engine.sewer_catchments, path)
@@ -170,7 +171,7 @@ class AquagraphInitializationTests(unittest.TestCase):
 
     def test_runoff_override_is_cached_and_controls_event_volumes(self):
         config = yaml.safe_load(
-            Path(infiltration.__file__).with_name("config.yaml").read_text(encoding="utf-8"),
+            DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"),
         )
         numbers = config["runoff"]["curve_numbers"]
         numbers.update(house=100, street=100, unknown=100)
@@ -240,7 +241,7 @@ class AquagraphInitializationTests(unittest.TestCase):
 
     def test_invalid_volume_is_rejected_before_io(self):
         for value in (0, -1, np.nan, np.inf):
-            with self.subTest(value=value), patch("utils.prepare_depression_map.rasterio.open") as opening:
+            with self.subTest(value=value), patch("aquagraph.preparation.landscape.rasterio.open") as opening:
                 with self.assertRaisesRegex(ValueError, "mimimum_depression_volume_m3"):
                     self.engine(mimimum_depression_volume_m3=value)
                 opening.assert_not_called()
@@ -262,14 +263,16 @@ class AquagraphInitializationTests(unittest.TestCase):
             return reader
 
         def track_surface_mapping(*args, **kwargs):
+            self.assertEqual(len(elevations), 1)
+            self.assertIsNone(elevations[0]())
             mapping = create_surface_mapping(*args, **kwargs)
             surface_mappings.append(weakref.ref(mapping))
             return mapping
 
         with (
-            patch("utils.prepare_depression_map.merge_terrain_surface", side_effect=track_merge),
+            patch("aquagraph.preparation.landscape.merge_terrain_surface", side_effect=track_merge),
             patch("rasterio.open", side_effect=track_open),
-            patch("aquagraph.create_surface_mapping", side_effect=track_surface_mapping),
+            patch("aquagraph.preparation.landscape.create_surface_mapping", side_effect=track_surface_mapping),
         ):
             engine = self.engine()
         self.assertEqual(len(elevations), 1)
@@ -284,6 +287,25 @@ class AquagraphInitializationTests(unittest.TestCase):
         self.assertEqual(len(engine.depression_map.watersheds), 1)
         self.assertEqual(engine.land_cover, self.root / "buildings.gpkg")
         self.assertEqual(engine.soil_properties, self.root / "soil.geojson")
+
+    def test_simulation_renders_the_existing_result_without_another_snapshot(self):
+        engine = self.engine()
+        with patch(
+            "aquagraph.routing.WaterSimulation.snapshot",
+            side_effect=AssertionError("Must render the result already returned by add_water"),
+        ):
+            depth = engine.simulate(52)
+        self.assertGreater(float(depth.max()), 0)
+        self.assertGreater(engine.last_simulation.retained_volume_m3, 0)
+
+    def test_render_failure_preserves_the_last_successful_result(self):
+        engine = self.engine()
+        engine.simulate(52)
+        result = engine.last_simulation
+        with patch("aquagraph.model.render_depths", side_effect=RuntimeError("Render failed")):
+            with self.assertRaisesRegex(RuntimeError, "Render failed"):
+                engine.simulate(100)
+        self.assertIs(engine.last_simulation, result)
 
 
 if __name__ == "__main__":

@@ -3,9 +3,9 @@ from unittest.mock import patch
 
 import numpy as np
 
-from depression_map import build_depression_map
-from depression_map.build_depression_map import (
-    _compact_labels,
+from aquagraph.terrain import build_depression_map
+from aquagraph.terrain.depressions import _compact_labels
+from aquagraph.terrain.hierarchy import (
     build_depression_hierarchy,
     find_spill_edges,
     map_volume_depressions,

@@ -10,9 +10,10 @@ from rasterio.crs import CRS
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, Polygon
 
-from depression_map import build_depression_map
-from infiltration import add_surface_areas, create_surface_mapping
-from infiltration.surface_mapping import SEWERED_HOUSE, SEWERED_STREET
+from aquagraph.terrain import build_depression_map
+from aquagraph.preparation.surfaces import (
+    SEWERED_HOUSE, SEWERED_STREET, add_surface_areas, create_surface_mapping,
+)
 
 
 class SurfaceMappingTests(unittest.TestCase):
@@ -95,7 +96,7 @@ class SurfaceMappingTests(unittest.TestCase):
         np.testing.assert_array_equal(actual, self.expected())
         self.assertEqual(actual.dtype, np.uint8)
         self.assertEqual(set(self.root.iterdir()), before)
-        with patch("infiltration.surface_mapping._TILE_SIZE", 2):
+        with patch("aquagraph.preparation.surfaces._TILE_SIZE", 2):
             np.testing.assert_array_equal(self.create(), actual)
 
     def test_reprojects_vector_layers_before_buffering_in_metres(self):
@@ -202,7 +203,7 @@ class SurfaceMappingTests(unittest.TestCase):
         inside[1, 1] = False
         expected[(expected == 2) & inside] = SEWERED_HOUSE
         expected[(expected == 3) & inside] = SEWERED_STREET
-        with patch("infiltration.surface_mapping._TILE_SIZE", 2):
+        with patch("aquagraph.preparation.surfaces._TILE_SIZE", 2):
             np.testing.assert_array_equal(self.create(sewer_catchments=path), expected)
 
     def test_sewer_data_outside_grid_leaves_every_surface_nonsewered(self):

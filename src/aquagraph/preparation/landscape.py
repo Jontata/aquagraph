@@ -10,27 +10,30 @@ from rasterio import Affine
 from rasterio.crs import CRS
 from rasterio.features import geometry_mask, geometry_window
 
-from depression_map import DepressionMap, build_depression_map
-from depression_map.merge_terrain_surface import merge_terrain_surface
+from ..terrain import DepressionMap, build_depression_map
+from .elevation import merge_terrain_surface
+from .surfaces import add_surface_areas, create_surface_mapping
 
 
 @dataclass(frozen=True)
-class PreparedDepressionMap:
+class PreparedLandscape:
     depression_map: DepressionMap
     transform: Affine
     crs: CRS
     source_shape: tuple[int, int]
 
 
-def prepare_depression_map(
+def prepare_landscape(
     terrain_topography: str | Path,
     surface_topography: str | Path,
     land_cover: str | Path,
     *,
+    soil_properties: str | Path,
+    sewer_catchments: str | Path | None = None,
     simulation_boundaries: str | Path | None = None,
     minimum_volume_m3: float = 1.0,
-) -> PreparedDepressionMap:
-    """Load, merge, mask and analyze elevations; return only results/metadata.
+) -> PreparedLandscape:
+    """Prepare terrain and surface areas once; return only results/metadata.
 
     All raster handles are closed by their context managers. Elevations and
     temporary masks are local and are not retained by the returned object.
@@ -86,4 +89,11 @@ def prepare_depression_map(
         elevation, minimum_volume_m3=minimum_volume_m3,
         pixel_area_m2=pixel_area_m2, open_boundary_mask=open_boundary_mask,
     )
-    return PreparedDepressionMap(depression_map, transform, crs, source_shape)
+    del elevation, open_boundary_mask
+    surface_mapping = create_surface_mapping(
+        land_cover, soil_properties,
+        transform=transform, crs=crs, valid_mask=depression_map.valid_mask,
+        sewer_catchments=sewer_catchments,
+    )
+    depression_map = add_surface_areas(depression_map, surface_mapping)
+    return PreparedLandscape(depression_map, transform, crs, source_shape)

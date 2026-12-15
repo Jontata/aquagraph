@@ -12,7 +12,7 @@ from shapely.geometry import Polygon, box
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from create_building_elevation import create_building_elevation
-from depression_map.merge_terrain_surface import merge_terrain_surface
+from aquagraph.preparation.elevation import merge_terrain_surface
 
 
 class BuildingElevationTests(unittest.TestCase):

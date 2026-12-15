@@ -3,8 +3,10 @@ import unittest
 
 import numpy as np
 
-from depression_map import WaterSimulation, build_depression_map
-from depression_map.capacity_graph import build_capacity_graph
+from aquagraph.rendering import render_depths
+from aquagraph.routing import WaterSimulation
+from aquagraph.terrain import build_depression_map
+from aquagraph.terrain.capacity import build_capacity_graph
 
 
 def two_pool_map():
@@ -247,6 +249,22 @@ class WaterSimulationTests(unittest.TestCase):
         first.add_water({1: 1})
         self.assertEqual(second.snapshot().retained_volume_m3, 0)
         self.assertIs(first.capacity_graph, second.capacity_graph)
+
+    def test_saved_result_renders_independently_of_later_pool_merges(self):
+        elevation = np.array([[5] * 5, [5, 0, 2, 1, 5], [5] * 5], dtype=float)
+        elevation[0, 0] = np.nan
+        graph = build_depression_map(
+            elevation, minimum_volume_m3=0.5, pixel_area_m2=1,
+        ).capacity_graph
+        simulation = WaterSimulation(graph)
+        partial = simulation.add_water({1: 2.5})
+        original_depth = render_depths(partial)
+        np.testing.assert_array_equal(original_depth[1], [0, 2, 0, 0.5, 0])
+        self.assertTrue(np.isnan(original_depth[0, 0]))
+        full = simulation.add_water({2: 100})
+        np.testing.assert_array_equal(render_depths(full)[1], [0, 5, 3, 4, 0])
+        del simulation
+        np.testing.assert_array_equal(render_depths(partial), original_depth)
 
 
 if __name__ == "__main__":

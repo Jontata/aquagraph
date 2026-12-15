@@ -8,6 +8,47 @@ Intervention handling is not implemented yet.
 MAAT's in-memory NumPy-to-Hazard adapter
 is implemented.
 
+## Code layout
+
+All library modules live inside the `aquagraph` package:
+
+```text
+src/aquagraph/
+    __init__.py              Public Aquagraph import
+    model.py                 Coordinate preparation and independent events
+    config.py                Load and validate YAML settings
+    defaults.yaml            Bundled road widths and runoff assumptions
+    preparation/
+        landscape.py         Prepare terrain, surface areas and grid metadata
+        elevation.py         Read and merge terrain/building elevations
+        surfaces.py          Classify roofs, roads, soils and sewer service
+    terrain/
+        catchments.py        Downhill flow and equal-height plateau routing
+        hierarchy.py         Depression hierarchy and volume filtering
+        depressions.py       Assemble depression maps and watershed records
+        capacity.py          Binary pool capacities and storage curves
+    runoff.py                Rainfall depth to per-leaf runoff volumes
+    routing.py               Volume-only fill/spill/merge state
+    rendering.py             Saved water state to a float32 depth raster
+```
+
+The lifecycle is **prepare landscape once -> calculate event runoff -> route
+water -> optionally render depths**. File I/O and classification belong to
+preparation; terrain algorithms operate on arrays. Runoff and routing do not
+load source files, and rendering consumes a saved result without changing it.
+`preparation.prepare_landscape(...)` returns a `PreparedLandscape` containing
+the classified depression map, transform, CRS and original raster shape.
+It is a preparation boundary, not a disk cache.
+
+The public `from aquagraph import Aquagraph` import, constructor arguments,
+cached engine attributes and `simulate(rainfall_mm)` output are unchanged.
+Lower-level imports formerly under `depression_map`, `infiltration` and `utils`
+now live under `aquagraph.terrain`, `aquagraph.preparation`,
+`aquagraph.runoff`, `aquagraph.config`, `aquagraph.routing` and
+`aquagraph.rendering`; the examples below use the new paths.
+After updating an existing editable installation, rerun
+`python -m pip install -e .` from this project to refresh package discovery.
+
 ## Python API
 
 For development, install this project into MAAT's Python environment in editable mode:
@@ -50,7 +91,7 @@ process working directory unless absolute. Initialization reads these inputs,
 merges them without writing files, and caches `engine.depression_map`,
 `engine.transform`, `engine.crs`, and `engine.pixel_area_m2` for reuse by the
 subsequent storms. Loading, masking and preprocessing live in
-`src\utils\prepare_depression_map.py`, not in the engine class.
+`src\aquagraph\preparation\landscape.py`, not in the engine class.
 Raster handles are closed after reading. Terrain, surface, merged elevation,
 and temporary boundary masks are not retained after depression generation;
 the engine keeps only depression results, lightweight grid metadata/settings,
@@ -70,7 +111,7 @@ Soil polygons and road/building geometries are also classified on the cropped
 grid during initialization; only their per-catchment areas are retained.
 Runoff parameters are loaded and validated once during initialization.
 The optional `runoff_functions` YAML path overrides the bundled
-`src\infiltration\config.yaml` runoff section; it does not change road widths.
+`src\aquagraph\defaults.yaml` runoff section; it does not change road widths.
 Missing files, invalid parameters and unsupported methods/units/moisture
 conditions raise errors. Interventions are not part of the signature yet.
 
@@ -78,7 +119,7 @@ conditions raise errors. Interventions are not part of the signature yet.
 
 Initialization creates a temporary `uint8` surface-class array (`uint16` when
 `sewer_catchments` is supplied) in
-`src\infiltration\surface_mapping.py`. It uses the depression grid's exact shape,
+`src\aquagraph\preparation\surfaces.py`. It uses the depression grid's exact shape,
 affine transform, CRS and valid mask: the supplied elevation data therefore
 uses 0.4 m cells, without resampling. **No surface TIFF is written.**
 
@@ -89,7 +130,7 @@ Each pixel centre receives exactly one class, with priority:
 3. **Soil**: the remaining ground, classified by `JB_nr` in the soil polygons.
 4. **Unknown**: valid ground without soil coverage.
 
-Widths come from the packaged `src\infiltration\config.yaml` mapping
+Widths come from the packaged `src\aquagraph\defaults.yaml` mapping
 `road_widths_m`. Fictitious (`Fiktiv`) segments are ignored. Other encountered
 categories require a finite positive width; missing/null widths raise errors.
 Roads have round buffer end caps. Crossing/duplicate roads and overlapping
@@ -157,7 +198,7 @@ curve numbers, not by pipe capacities or a separate water-removal process.
 For standalone use, the two steps are available separately:
 
 ```python
-from infiltration import create_surface_mapping, add_surface_areas
+from aquagraph.preparation.surfaces import create_surface_mapping, add_surface_areas
 
 classes = create_surface_mapping(
     land_cover, soil_properties,
@@ -293,7 +334,7 @@ The reusable API accepts the three input paths and returns a 2-D
 `numpy.ndarray` with dtype `float32`, on the terrain raster's grid:
 
 ```python
-from depression_map.merge_terrain_surface import merge_terrain_surface
+from aquagraph.preparation.elevation import merge_terrain_surface
 
 elevation = merge_terrain_surface(
     "data/elevation/terrain.tif",
@@ -336,7 +377,7 @@ Run the focused tests with
 ### In-memory model API
 
 ```python
-from depression_map import build_depression_map
+from aquagraph.terrain import build_depression_map
 
 depressions = build_depression_map(
     elevation,                 # 2-D NumPy/masked array, elevations in metres
@@ -352,7 +393,8 @@ for watershed in depressions.watersheds:
 ```
 
 The NumPy-only implementation lives in
-`src\depression_map\build_depression_map.py`. It does not read or write files
+`src\aquagraph\terrain\depressions.py`, with downhill routing in `catchments.py`
+and hierarchy/volume filtering in `hierarchy.py`. It does not read or write files
 and does not modify the supplied elevation array. Pixel area is required in
 square metres; for an affine raster transform it is `abs(a * e - b * d)`.
 Keep CRS/transform metadata with the caller; returned points are zero-based
@@ -416,7 +458,8 @@ There is no fixed sample limit; complex pools retain more knots.
 `curve_error_m` reports the verified maximum error for each node.
 
 ```python
-from depression_map import WaterSimulation
+from aquagraph.rendering import render_depths
+from aquagraph.routing import WaterSimulation
 
 simulation = WaterSimulation(depressions.capacity_graph)
 result = simulation.add_water({1: 2.5})  # leaf watershed ID -> added m3
@@ -428,7 +471,7 @@ for state in result.nodes:
     print(state.active, state.spillover_m3)
 
 print(result.retained_volume_m3, result.exterior_outflow_m3)
-depth_m = simulation.render_depths()  # optional float32 raster; NoData is NaN
+depth_m = render_depths(result)  # optional float32 raster; NoData is NaN
 ```
 
 Additions to any leaf automatically address its active merged parent.
@@ -437,6 +480,11 @@ are full. Batches process leaf IDs in ascending order, independently of
 dictionary insertion order. Invalid IDs and negative/nonfinite volumes are
 rejected before modifying state. `snapshot()` retrieves the current state
 without adding water; a new `WaterSimulation(graph)` starts dry.
+`render_depths(result)` uses the already computed snapshot, even after the
+simulation has received more water or has been discarded. The convenience
+`simulation.render_depths()` remains available for rendering its current state.
+`Aquagraph.simulate` renders its addition result directly, avoiding a second
+snapshot. Neither path retains the returned depth array.
 
 Results include the graph, per-node snapshots, batch added volume/exterior
 loss, total retained volume and cumulative added/exterior volumes. Only

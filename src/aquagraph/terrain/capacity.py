@@ -97,8 +97,8 @@ class CapacityGraph:
     curve_offsets: NDArray[np.int64]
     curve_volume_m3: NDArray[np.float64]
     curve_level_m: NDArray[np.float64]
-    leaf_labels: NDArray[np.uint16] | NDArray[np.uint32]
-    ground_elevation_m: NDArray[np.float32]
+    leaf_labels: NDArray[np.uint16] | NDArray[np.uint32] | None
+    ground_elevation_m: NDArray[np.float32] | None
     maximum_level_error_m: float = 0.01
 
     def node(self, node_id: int) -> CapacityNode:

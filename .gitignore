@@ -3,6 +3,7 @@
 *.geojson
 *.gpkg
 *.part
+*.json
 
 # Secrets
 .env

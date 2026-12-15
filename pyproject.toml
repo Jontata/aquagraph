@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "aquagraph"
 version = "0.1.0"
-description = "Terrain-based rainfall flood engine interface for MAAT"
+description = "Standalone terrain-based rainfall flood model using a watershed graph"
 requires-python = ">=3.10"
 dependencies = ["numpy", "rasterio", "geopandas", "PyYAML"]
 

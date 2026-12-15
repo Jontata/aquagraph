@@ -21,6 +21,7 @@ class PreparedLandscape:
     transform: Affine
     crs: CRS
     source_shape: tuple[int, int]
+    surface_mapping: np.ndarray
 
 
 def prepare_landscape(
@@ -35,8 +36,9 @@ def prepare_landscape(
 ) -> PreparedLandscape:
     """Prepare terrain and surface areas once; return only results/metadata.
 
-    All raster handles are closed by their context managers. Elevations and
-    temporary masks are local and are not retained by the returned object.
+    All raster handles are closed by their context managers. The temporary
+    surface mapping is returned for observation/road compilation; the engine
+    releases it after initialization, along with optional rendering grids.
     """
     if not np.isfinite(minimum_volume_m3) or minimum_volume_m3 <= 0:
         raise ValueError("mimimum_depression_volume_m3 must be finite and positive.")
@@ -96,4 +98,4 @@ def prepare_landscape(
         sewer_catchments=sewer_catchments,
     )
     depression_map = add_surface_areas(depression_map, surface_mapping)
-    return PreparedLandscape(depression_map, transform, crs, source_shape)
+    return PreparedLandscape(depression_map, transform, crs, source_shape, surface_mapping)

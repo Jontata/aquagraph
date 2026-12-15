@@ -9,13 +9,8 @@ if TYPE_CHECKING:
     from .routing import WaterAdditionResult
 
 
-def render_depths(state: "WaterAdditionResult") -> NDArray[np.float32]:
-    """Render a saved state without accessing or mutating a simulation.
-
-    Pixels within each retained catchment are treated as one simple pool,
-    intentionally ignoring the connectivity of sub-threshold pockets.
-    NoData stays NaN.
-    """
+def leaf_water_levels(state: "WaterAdditionResult") -> NDArray[np.float64]:
+    """Resolve each leaf through its active (possibly merged) ancestor."""
     graph = state.capacity_graph
     levels = np.zeros(graph.leaf_count + 1, dtype=np.float64)
     for leaf in range(1, levels.size):
@@ -28,6 +23,15 @@ def render_depths(state: "WaterAdditionResult") -> NDArray[np.float32]:
         if level is None:
             raise RuntimeError("An active pool must have a water level.")
         levels[leaf] = level
+    return levels
+
+
+def render_depths(state: "WaterAdditionResult") -> NDArray[np.float32]:
+    """Render a saved state; graph-only snapshots deliberately have no raster."""
+    graph = state.capacity_graph
+    if graph.ground_elevation_m is None or graph.leaf_labels is None:
+        raise ValueError("Raster rendering requires retain_raster=True at initialization.")
+    levels = leaf_water_levels(state)
     ground = graph.ground_elevation_m
     labels = graph.leaf_labels
     retained = labels > 0

@@ -295,7 +295,8 @@ volume plus exterior outflow. Sewer diversion is not counted again as
 `exterior_outflow_m3`. Invalid calls leave this result
 unchanged. Depth arrays and mutable pool states are not retained by the engine.
 The inverse-curve approximation means raster-integrated water can differ
-slightly from exact network storage.
+slightly from modeled pool storage. Hidden hillside retention is excluded
+from the depth raster entirely (see below).
 
 Runoff losses represent an event's initial abstraction and retention, plus
 implicit sewer diversion in the effective sewered CNs, not continuing
@@ -427,6 +428,7 @@ Each watershed contains its depression/catchment areas in m2, storage in m3,
 floor/spill elevations in metres, bottom pixel, spillover pixel (last inside
 its catchment), target pixel (first outside), and `downstream_watershed_id`
 (0 for exterior drainage). One deterministic edge represents tied spills.
+`hidden_storage_capacity_m3` is its additional unresolved hillside-pond budget.
 Spill links can be mutual between neighboring pools: they describe static
 fill-to-spill boundaries, not an acyclic flow graph or a time-dependent
 flash-flood simulation.
@@ -490,6 +492,9 @@ Results include the graph, per-node snapshots, batch added volume/exterior
 loss, total retained volume and cumulative added/exterior volumes. Only
 active nodes have independent water levels. **Sum active nodes only**:
 inactive ancestors still report subtree-inclusive stored volume.
+`stored_volume_m3` is modeled pool water; each node's separate
+`hidden_retained_volume_m3` reports hidden hillside water in its subtree.
+Summing both fields over active nodes gives total retained volume.
 `spillover_m3` counts this call's transfer across each node's spill; the same
 water can traverse several nodes, so these transfers must not be summed as
 exterior loss. Mass conservation is checked after each addition.
@@ -502,6 +507,44 @@ and `depth_at_spill_m` summaries, which remain unchanged. Runtime levels and
 the latter computes `max(level - ground, 0)` within each active pool only
 when requested. Curve interpolation can introduce the bounded level error,
 so raster-integrated volume need not equal network storage exactly.
+
+### Hidden hillside-pond storage
+
+Small ponds absorbed during volume filtering can sit above the highest water
+level reachable by their eventual modeled pool. Their local fill-before-spill
+capacity was previously missing. Preparation now records the absorption
+levels and calculates an additional `hidden_storage_capacity_m3` per watershed.
+Capacity nodes expose the same field; parents sum their children's budgets.
+It is **separate from** `capacity_m3`, which still describes modeled pool storage.
+
+Only missing storage is added: each absorbed pond's fill depth is counted
+above the highest spill level of the catchment's terminal modeled ancestor.
+Storage below that level is already represented by the existing pool geometry
+and is excluded, even if it is only reached after several pool merges.
+Nested absorbed components use their final fill ceiling instead of summing
+overlapping child/parent volumes. Label-0, exterior-draining catchments remain
+outside the retained network's accounting. No additional raster is retained.
+
+For each independent event, direct catchment runoff first fills its hidden
+budget. Only the surplus enters fill/spill/merge routing and produces depths.
+Four omitted 0.5 m3 hillside ponds therefore hold 2 m3 before their
+catchment produces modeled pool water. Inter-pool spill does not fill another
+catchment's uphill ponds; it enters the receiving pool directly. Hidden water
+persists across `WaterSimulation.add_water` calls, but starts at zero in each
+new `Aquagraph.simulate` event. It is not shown in the depth raster.
+
+`result.hidden_retained_volume_m3` reports this retained water explicitly;
+`result.retained_volume_m3` includes both pool and hidden water:
+
+```text
+surface runoff = hidden retention + modeled pool storage + exterior outflow
+```
+
+This is a pooled approximation: all local runoff can fill the catchment's
+hidden budget, without resolving each pond's contributing area. Existing
+curve numbers and initial abstraction are unchanged; their empirical losses
+may already include some small-scale detention, so calibration is still
+needed. Avoiding geometric double-counting does not remove that uncertainty.
 
 The volume backend models instantaneous addition, fill, spill and merge.
 `Aquagraph.simulate` supplies class-specific runoff from independent rainfall

@@ -52,6 +52,8 @@ class CapacityNode:
     capacity_m3 includes child storage, rather than adding to it.
     A parent's minimum_volume_m3 is its children's combined capacity.
     Merge and split levels are identical (minimum_level_m for a parent).
+    hidden_storage_capacity_m3 is additional hillside storage, not included
+    in capacity_m3 or the storage curve; parents sum their children's budget.
     """
 
     node_id: int
@@ -66,6 +68,7 @@ class CapacityNode:
     spill_target_leaf_id: int
     curve_error_m: float
     surface_areas: SurfaceAreas | None = None
+    hidden_storage_capacity_m3: float = 0.0
 
 
 @dataclass(frozen=True)

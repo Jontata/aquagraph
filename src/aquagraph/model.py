@@ -53,6 +53,8 @@ class Aquagraph:
         NoData stays NaN. No pond drainage, time stepping or interventions
         are modeled. last_simulation records the latest successful event's
         retained volumes and spill/exterior transfers, without caching depths.
+        Catchment runoff fills hidden hillside storage before reaching pools;
+        last_simulation.hidden_retained_volume_m3 reports that invisible water.
         """
         graph = self.depression_map.capacity_graph
         volumes = self._runoff_model.leaf_volumes_m3(graph, rainfall_mm)

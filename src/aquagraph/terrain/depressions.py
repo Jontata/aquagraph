@@ -1,12 +1,15 @@
 """Assemble volume-qualified depressions, catchments and runtime capacities."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from .capacity import CapacityGraph, SurfaceAreas, build_capacity_graph
-from .hierarchy import build_depression_hierarchy, find_spill_edges, map_volume_depressions
+from .hierarchy import (
+    DepressionHierarchy, VolumeDepressionMapping, build_depression_hierarchy,
+    find_spill_edges, map_volume_depressions,
+)
 
 
 @dataclass(frozen=True)
@@ -28,6 +31,7 @@ class Watershed:
     spillover_target: tuple[int, int]
     downstream_watershed_id: int
     surface_areas: SurfaceAreas | None = None
+    hidden_storage_capacity_m3: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,20 @@ def build_depression_map(
         hierarchy, minimum_volume_m3=minimum_volume_m3, pixel_area_m2=pixel_area_m2,
     )
     spill_edges = find_spill_edges(hierarchy, mapping)
+    catchment_labels = _compact_labels(mapping.catchment_labels)
+    capacity_graph = build_capacity_graph(
+        hierarchy.elevation, catchment_labels, pixel_area_m2=pixel_area_m2,
+    )
+    hidden_capacities = _hidden_storage_capacities(
+        hierarchy, mapping, capacity_graph, pixel_area_m2=pixel_area_m2,
+    )
+    capacity_graph = replace(
+        capacity_graph,
+        nodes=tuple(
+            replace(node, hidden_storage_capacity_m3=float(hidden_capacities[node.node_id]))
+            for node in capacity_graph.nodes
+        ),
+    )
     group_count = mapping.sink_indices.size
     depression_counts = np.bincount(mapping.depression_labels.ravel(), minlength=group_count)
     catchment_counts = np.bincount(mapping.catchment_labels.ravel(), minlength=group_count)
@@ -88,13 +106,10 @@ def build_depression_map(
             spillover_point=divmod(source, width),
             spillover_target=divmod(target, width),
             downstream_watershed_id=int(catchments[target]),
+            hidden_storage_capacity_m3=float(hidden_capacities[group]),
         ))
     with np.errstate(over="raise"):
         stored_depth = mapping.depth_at_spill_m.astype(np.float32)
-    catchment_labels = _compact_labels(mapping.catchment_labels)
-    capacity_graph = build_capacity_graph(
-        hierarchy.elevation, catchment_labels, pixel_area_m2=pixel_area_m2,
-    )
     return DepressionMap(
         catchment_labels=catchment_labels,
         depression_labels=_compact_labels(mapping.depression_labels),
@@ -105,6 +120,37 @@ def build_depression_map(
         minimum_volume_m3=minimum_volume_m3,
         capacity_graph=capacity_graph,
     )
+
+
+def _hidden_storage_capacities(
+    hierarchy: DepressionHierarchy, mapping: VolumeDepressionMapping,
+    graph: CapacityGraph, *, pixel_area_m2: float,
+) -> NDArray[np.float64]:
+    """Count absorbed-pond storage above every reachable modeled pool level."""
+    maximum_levels = np.full(len(graph.nodes) + 1, np.inf, dtype=np.float64)
+    for node in reversed(graph.nodes):
+        maximum_levels[node.node_id] = (
+            maximum_levels[node.parent_id] if node.parent_id else node.spill_level_m
+        )
+    capacities = np.zeros(len(graph.nodes) + 1, dtype=np.float64)
+    for row in range(0, hierarchy.elevation.shape[0], 512):
+        selection = np.s_[row:row + 512]
+        labels = mapping.catchment_labels[selection]
+        ceiling = mapping.absorbed_fill_level_m[hierarchy.basin_labels[selection]]
+        ground = hierarchy.elevation[selection]
+        # Exclude storage already represented at any leaf/ancestor water level.
+        missing_depth = np.maximum(ceiling - np.maximum(ground, maximum_levels[labels]), 0)
+        retained = labels > 0
+        capacities[:graph.leaf_count + 1] += np.bincount(
+            labels[retained], weights=missing_depth[retained] * pixel_area_m2,
+            minlength=graph.leaf_count + 1,
+        )
+    for node in graph.nodes:
+        if node.children is not None:
+            capacities[node.node_id] = sum(capacities[child] for child in node.children)
+    if not np.isfinite(capacities).all() or np.any(capacities < 0):
+        raise RuntimeError("Hidden depression capacities must be finite and nonnegative.")
+    return capacities
 
 
 def _compact_labels(labels: NDArray[np.int64]) -> NDArray[np.uint16] | NDArray[np.uint32]:

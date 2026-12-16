@@ -32,7 +32,8 @@ def _map_downhill(
     ):
         raise ValueError("open_boundary_mask must be a boolean grid matching elevation.")
     height, width = heights.shape
-    indices = np.arange(heights.size, dtype=np.int64).reshape(heights.shape)
+    index_dtype = np.int32 if heights.size <= np.iinfo(np.int32).max else np.int64
+    indices = np.arange(heights.size, dtype=index_dtype).reshape(heights.shape)
     offsets = [(dy, dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx]
     flow_to = indices.copy()
     has_equal = np.zeros(heights.shape, dtype=bool)
@@ -123,7 +124,8 @@ def _map_downhill(
                     flat_flow[neighbor] = current
                     queue.append(neighbor)
 
-    sinks = np.append(np.where(valid, flow_to, indices).ravel(), heights.size)
+    sinks = np.append(np.where(valid, flow_to, indices).ravel(), index_dtype(heights.size))
+    del indices
     while True:
         downstream = sinks[sinks]
         if np.array_equal(downstream, sinks):
@@ -131,9 +133,12 @@ def _map_downhill(
         sinks = downstream
     roots = sinks[:-1].reshape(heights.shape)
     sink_indices = np.where(valid & (roots < heights.size), roots, -1)
+    del roots, sinks, downstream
     flow_to[flow_to == heights.size] = -1
     labels = np.zeros(heights.shape, dtype=np.int64)
     retained = valid & (sink_indices >= 0)
     _, inverse = np.unique(sink_indices[retained], return_inverse=True)
     labels[retained] = inverse + 1
-    return _DrainageMapping(flow_to, sink_indices, labels)
+    return _DrainageMapping(
+        flow_to.astype(np.int64, copy=False), sink_indices.astype(np.int64, copy=False), labels,
+    )

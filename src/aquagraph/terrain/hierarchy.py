@@ -75,29 +75,40 @@ def build_depression_hierarchy(
         np.array([-1], dtype=np.int64),
         np.unique(base.sink_indices[labels > 0]),
     ))
+    del base
     floors = np.full(sinks.size, -np.inf, dtype=np.float64)
     floors[1:] = heights.ravel()[sinks[1:]]
     height, width = heights.shape
+    pair_dtype = np.int32 if sinks.size - 1 <= np.iinfo(np.int32).max else np.int64
     pairs = []
     saddles = []
     for dy, dx in ((0, 1), (1, -1), (1, 0), (1, 1)):
         source = (slice(0, height - dy), slice(max(0, -dx), min(width, width - dx)))
         target = (slice(dy, height), slice(max(0, dx), min(width, width + dx)))
         different = valid[source] & valid[target] & (labels[source] != labels[target])
-        a, b = labels[source][different], labels[target][different]
+        a = labels[source][different].astype(pair_dtype, copy=False)
+        b = labels[target][different].astype(pair_dtype, copy=False)
         pairs.append(np.column_stack((np.minimum(a, b), np.maximum(a, b))))
         saddles.append(np.maximum(heights[source][different], heights[target][different]))
+    del a, b, different, valid
     edge_basins = np.concatenate(pairs)
+    del pairs
     edge_spill = np.concatenate(saddles)
+    del saddles
     if edge_spill.size:
-        keys = edge_basins[:, 0] * sinks.size + edge_basins[:, 1]
+        keys = np.multiply(edge_basins[:, 0], sinks.size, dtype=np.int64)
+        keys += edge_basins[:, 1]
         order = np.lexsort((edge_spill, keys))
         ordered_keys = keys[order]
+        del keys
         first = np.concatenate(([True], ordered_keys[1:] != ordered_keys[:-1]))
+        del ordered_keys
         order = order[first]
+        del first
         edge_basins, edge_spill = edge_basins[order], edge_spill[order]
         order = np.argsort(edge_spill, kind="stable")
         edge_basins, edge_spill = edge_basins[order], edge_spill[order]
+    edge_basins = edge_basins.astype(np.int64, copy=False)
 
     size = 2 * sinks.size - 1
     children = np.full((size, 2), -1, dtype=np.int64)
@@ -154,17 +165,25 @@ def map_volume_depressions(
     basins = hierarchy.basin_labels.ravel()
     order = np.flatnonzero(basins > 0)
     order = order[np.argsort(heights[order], kind="stable")]
+    stops = np.searchsorted(heights[order], hierarchy.edge_spill_m)
     reference = float(np.min(heights[np.isfinite(heights)]))
     position = 0
     absorptions: list[tuple[int, int, float]] = []
-    for (a, b), saddle in zip(hierarchy.edge_basins, hierarchy.edge_spill_m):
-        while position < order.size and heights[order[position]] < saddle:
-            index = int(order[position])
-            root = _find_root(parent, int(basins[index]))
-            if root != 0:
-                wet_count[root] += 1
-                elevation_sum[root] += heights[index] - reference
-            position += 1
+    activation_chunk_size = 65_536
+    for (a, b), saddle, stop in zip(hierarchy.edge_basins, hierarchy.edge_spill_m, stops):
+        for start in range(position, stop, activation_chunk_size):
+            batch = slice(start, min(stop, start + activation_chunk_size))
+            roots = parent[basins[order[batch]]]
+            while True:
+                ancestors = parent[roots]
+                if np.array_equal(ancestors, roots):
+                    break
+                roots = ancestors
+            retained = roots != 0
+            roots = roots[retained]
+            np.add.at(wet_count, roots, 1)
+            np.add.at(elevation_sum, roots, heights[order[batch][retained]] - reference)
+        position = stop
         ra, rb = _find_root(parent, int(a)), _find_root(parent, int(b))
         if ra == rb:
             continue
@@ -193,6 +212,7 @@ def map_volume_depressions(
         wet_count[survivor] += wet_count[absorbed]
         elevation_sum[survivor] += elevation_sum[absorbed]
 
+    del order
     fill_levels = np.full(parent.size, -np.inf, dtype=np.float64)
     # Later absorptions can raise a whole previously merged small component.
     for absorbed, survivor, saddle in reversed(absorptions):
@@ -282,6 +302,9 @@ def find_spill_edges(
     catchments = mapping.catchment_labels.ravel()
     height, width = hierarchy.elevation.shape
     edges = np.full((mapping.sink_indices.size, 2), -1, dtype=np.int64)
+    if mapping.sink_indices.size == 1:
+        return edges
+    finite = np.isfinite(heights)
     visited = np.zeros(heights.size, dtype=bool)
     for group, sink in enumerate(mapping.sink_indices[1:], start=1):
         level = mapping.spill_elevation_m[group]
@@ -291,19 +314,20 @@ def find_spill_edges(
         while queue:
             current = queue.popleft()
             row, col = divmod(current, width)
+            current_height = heights[current]
+            left, right = max(0, col - 1), min(width, col + 2)
             for rr in range(max(0, row - 1), min(height, row + 2)):
-                for cc in range(max(0, col - 1), min(width, col + 2)):
-                    neighbor = rr * width + cc
-                    if not np.isfinite(heights[neighbor]) or heights[neighbor] > level:
-                        continue
-                    if catchments[neighbor] != group:
-                        if max(heights[current], heights[neighbor]) == level:
-                            candidate = (current, neighbor)
-                            if best is None or candidate < best:
-                                best = candidate
-                    elif not visited[neighbor]:
+                row_start = rr * width
+                for neighbor in range(row_start + left, row_start + right):
+                    if catchments[neighbor] == group:
+                        if visited[neighbor] or not finite[neighbor] or heights[neighbor] > level:
+                            continue
                         visited[neighbor] = True
                         queue.append(neighbor)
+                    elif finite[neighbor] and max(current_height, heights[neighbor]) == level:
+                        candidate = (current, neighbor)
+                        if best is None or candidate < best:
+                            best = candidate
         if best is None:
             raise RuntimeError(f"No reachable spill edge for retained group {group}.")
         edges[group] = best

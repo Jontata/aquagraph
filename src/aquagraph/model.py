@@ -7,6 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .config import load_runoff_model
+from .inputs import LandscapeInputs
 from .preparation import prepare_landscape
 from .rendering import render_depths
 from .routing import WaterAdditionResult, WaterSimulation
@@ -22,35 +23,28 @@ class Aquagraph:
 
     def __init__(
         self,
+        inputs: LandscapeInputs,
         *,
-        terrain_topography: str | Path,
-        surface_topography: str | Path,
         simulation_boundaries: str | Path | None = None,
-        land_cover: str | Path,
-        soil_properties: str | Path,
         runoff_functions: str | Path | None = None,
-        sewer_catchments: str | Path | None = None,
         mimimum_depression_volume_m3: float = 1.0,
         observations: "gpd.GeoDataFrame | None" = None,
         runoff_roads: "gpd.GeoDataFrame | None" = None,
         retain_raster: bool = True,
-        burn_culverts: bool = True,
     ) -> None:
         """Prepare watersheds in memory, retaining no source elevation arrays."""
-        self.land_cover = Path(land_cover)
-        self.soil_properties = Path(soil_properties)
-        self.sewer_catchments = Path(sewer_catchments) if sewer_catchments is not None else None
         self.runoff_functions = Path(runoff_functions) if runoff_functions is not None else None
         self.mimimum_depression_volume_m3 = mimimum_depression_volume_m3
         self._runoff_model = load_runoff_model(self.runoff_functions)
+        if inputs.soil is not None:
+            missing = set(inputs.soil["soil_class"]) - self._runoff_model.soil_curve_numbers.keys()
+            if missing:
+                raise ValueError(f"Soil classes have no runoff curve number: {sorted(missing)}.")
         self.last_simulation: WaterAdditionResult | None = None
         prepared = prepare_landscape(
-            terrain_topography, surface_topography, self.land_cover,
-            soil_properties=self.soil_properties,
-            sewer_catchments=self.sewer_catchments,
+            inputs,
             simulation_boundaries=simulation_boundaries,
             minimum_volume_m3=mimimum_depression_volume_m3,
-            burn_culverts=burn_culverts,
         )
         self.depression_map = prepared.depression_map
         self.transform = prepared.transform

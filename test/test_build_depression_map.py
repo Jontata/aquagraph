@@ -70,9 +70,12 @@ class BuildDepressionMapTests(unittest.TestCase):
         self.assertEqual(first.downstream_watershed_id, second.watershed_id)
         self.assertEqual(second.downstream_watershed_id, first.watershed_id)
         for watershed in result.watersheds:
-            self.assertEqual(result.catchment_labels[watershed.spillover_point], watershed.watershed_id)
             self.assertEqual(
-                result.catchment_labels[watershed.spillover_target], watershed.downstream_watershed_id,
+                result.catchment_labels[watershed.spillover_point], watershed.watershed_id,
+            )
+            self.assertEqual(
+                result.catchment_labels[watershed.spillover_target],
+                watershed.downstream_watershed_id,
             )
         self.assertEqual(first.storage_volume_m3, 1)
         self.assertEqual(second.storage_volume_m3, 0.5)

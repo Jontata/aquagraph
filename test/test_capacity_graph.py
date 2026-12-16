@@ -227,7 +227,9 @@ class WaterSimulationTests(unittest.TestCase):
         self.assertEqual(state.exterior_outflow_m3, 93)
         self.assertEqual(len([node for node in state.nodes if node.active]), 2)
         # Multiple node transfers are not separate losses from the domain.
-        self.assertGreater(sum(node.spillover_m3 for node in state.nodes), state.exterior_outflow_m3)
+        self.assertGreater(
+            sum(node.spillover_m3 for node in state.nodes), state.exterior_outflow_m3,
+        )
 
     def test_nested_parents_activate_only_at_their_respective_saddles(self):
         result = build_depression_map(

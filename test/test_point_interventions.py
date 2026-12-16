@@ -7,7 +7,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 from affine import Affine
-from shapely.geometry import Point, Polygon, box
+from shapely.geometry import Point, Polygon
 
 from aquagraph import Aquagraph
 from aquagraph.preparation.surfaces import add_surface_areas
@@ -45,10 +45,7 @@ def prepared(classes=None, transform=TRANSFORM):
 
 def engine(data, **kwargs):
     with patch("aquagraph.model.prepare_landscape", return_value=data):
-        return Aquagraph(
-            terrain_topography="unused", surface_topography="unused",
-            land_cover="unused", soil_properties="unused", **kwargs,
-        )
+        return Aquagraph(SimpleNamespace(soil=None), **kwargs)
 
 
 def test_point_queries_equal_raster_including_merged_pools_and_exterior():
@@ -61,7 +58,8 @@ def test_point_queries_equal_raster_including_merged_pools_and_exterior():
     assert query.capacity_graph.ground_elevation_m is None
     for rain in (0, 52, 2000, 10000, 0, 52):
         expected = raster.simulate(rain)[1]
-        with patch("aquagraph.model.render_depths", side_effect=AssertionError("No raster rendering")):
+        no_rendering = AssertionError("No raster rendering")
+        with patch("aquagraph.model.render_depths", side_effect=no_rendering):
             actual = query.simulate(rain)
         np.testing.assert_array_equal(actual, expected)
     with pytest.raises(ValueError, match="retain_raster"):
@@ -187,4 +185,5 @@ def test_invalid_capacities_preserve_last_successful_event(capacities):
     previous = model.last_simulation, model.last_captured_volume_m3, model.last_generated_volume_m3
     with pytest.raises(ValueError):
         model.simulate(100, road_capacities_m3=capacities)
-    assert (model.last_simulation, model.last_captured_volume_m3, model.last_generated_volume_m3) == previous
+    last = (model.last_simulation, model.last_captured_volume_m3, model.last_generated_volume_m3)
+    assert last == previous

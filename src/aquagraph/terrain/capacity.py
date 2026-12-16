@@ -24,7 +24,7 @@ class SurfaceAreas:
 
     house_area_m2: float
     street_area_m2: float
-    soil_areas_m2: dict[int, float]
+    soil_areas_m2: dict[str, float]
     unknown_area_m2: float
     sewered_house_area_m2: float = 0.0
     sewered_street_area_m2: float = 0.0

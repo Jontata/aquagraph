@@ -1,32 +1,12 @@
-"""Load and validate bundled defaults or caller-supplied YAML settings."""
+"""Load and validate bundled or caller-supplied runoff settings from YAML."""
 
 from pathlib import Path
 
-import numpy as np
 import yaml
 
 from .runoff import CurveNumberRunoff, _abstraction_ratio, _curve_number
 
 DEFAULT_CONFIG_PATH = Path(__file__).with_name("defaults.yaml")
-
-
-def load_road_widths(config_path: str | Path | None = None) -> dict[str, float]:
-    path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
-    config = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(config, dict) or not isinstance(config.get("road_widths_m"), dict):
-        raise ValueError("Surface config must contain a road_widths_m mapping.")
-    widths = {}
-    for category, value in config["road_widths_m"].items():
-        if category == "Fiktiv" or value is None:
-            continue
-        if (
-            not isinstance(category, str) or isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not np.isfinite(value) or value <= 0
-        ):
-            raise ValueError(f"Road width for {category!r} must be finite and positive.")
-        widths[category] = float(value)
-    return widths
 
 
 def _mapping(value: object, name: str) -> dict:
@@ -54,21 +34,12 @@ def load_runoff_model(config_path: str | Path | None = None) -> CurveNumberRunof
             raise ValueError(f"{ratio_key} has an unknown runoff class {surface_class!r}.")
         ratios[surface_class] = _abstraction_ratio(value, f"{ratio_key}.{surface_class}")
     numbers = _mapping(runoff.get("curve_numbers"), "runoff.curve_numbers")
-    soil_table = _mapping(
-        numbers.get("soil_fair_grass_by_hsg"), "runoff.curve_numbers.soil_fair_grass_by_hsg",
-    )
-    group_numbers = {
-        group: _curve_number(soil_table.get(group), f"Soil group {group} curve number")
-        for group in ("A", "B", "C", "D")
-    }
-    soil_groups = _mapping(runoff.get("soil_hsg_by_jb"), "runoff.soil_hsg_by_jb")
+    soil_table = _mapping(numbers.get("soil_by_class"), "runoff.curve_numbers.soil_by_class")
     soil_numbers = {}
-    for jb, group in soil_groups.items():
-        if isinstance(jb, bool) or not isinstance(jb, int) or jb < 1:
-            raise ValueError("Soil runoff keys must be positive integer JB codes.")
-        if not isinstance(group, str) or group not in group_numbers:
-            raise ValueError(f"JB {jb} must reference soil group A, B, C or D.")
-        soil_numbers[jb] = group_numbers[group]
+    for soil_class, value in soil_table.items():
+        if not isinstance(soil_class, str):
+            raise ValueError(f"Soil class {soil_class!r} must be a string label.")
+        soil_numbers[soil_class] = _curve_number(value, f"Soil class {soil_class} curve number")
     return CurveNumberRunoff(
         house_curve_number=_curve_number(numbers.get("house"), "House curve number"),
         street_curve_number=_curve_number(numbers.get("street"), "Street curve number"),

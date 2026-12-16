@@ -1,4 +1,4 @@
-"""Burn GeoDanmark hydrological correction lines into the elevation grid."""
+"""Burn GeoDanmark `dhmlinje` hydrological correction lines into the elevation grid."""
 
 from pathlib import Path
 

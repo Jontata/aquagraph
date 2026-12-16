@@ -1,4 +1,5 @@
-from unittest.mock import patch
+import sys
+from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
@@ -8,12 +9,16 @@ from rasterio.crs import CRS
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, MultiLineString, Point, box
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from preprocess.culverts import burn_culverts
+from preprocess.dem import write_dem
+
 from aquagraph import Aquagraph
-from aquagraph.preparation.culverts import burn_culverts
-from aquagraph.preparation.landscape import prepare_landscape
+from aquagraph.inputs import LandscapeInputs
 
 CRS_UTM = CRS.from_epsg(25832)
 TRANSFORM = from_origin(500000, 6300000, 1, 1)
+ROOF = box(500000, 6299999, 500001, 6300000)
 
 
 def grid_line(*vertices):
@@ -132,39 +137,27 @@ def basin_inputs(tmp_path):
             target.write(terrain, 1)
     land_cover = tmp_path / "land.gpkg"
     gpd.GeoDataFrame(
-        geometry=[box(500000, 6299999, 500001, 6300000)], crs=CRS_UTM,
+        geometry=[ROOF], crs=CRS_UTM,
     ).to_file(land_cover, layer="bygning", driver="GPKG")
-    gpd.GeoDataFrame(
-        {"vejkategori": ["Lille vej"]},
-        geometry=[grid_line((100, 100, 0), (101, 100, 0))], crs=CRS_UTM,
-    ).to_file(land_cover, layer="vejmidte", driver="GPKG")
-    soil = tmp_path / "soil.geojson"
-    gpd.GeoDataFrame(
-        {"JB_nr": [6]}, geometry=[box(500000, 6299991, 500009, 6300000)], crs=CRS_UTM,
-    ).to_file(soil, driver="GeoJSON")
-    return {
-        "terrain_topography": tmp_path / "terrain.tif",
-        "surface_topography": tmp_path / "surface.tif",
-        "land_cover": land_cover,
-        "soil_properties": soil,
-    }
+    return tmp_path / "terrain.tif", tmp_path / "surface.tif", land_cover
 
 
-def test_missing_culvert_layer_requires_opt_out(basin_inputs):
-    with pytest.raises(ValueError, match="dhmlinje.*burn_culverts=False"):
-        prepare_landscape(**basin_inputs)
-    with patch("aquagraph.preparation.culverts.read_info", side_effect=AssertionError):
-        landscape = prepare_landscape(**basin_inputs, burn_culverts=False)
-    assert landscape.depression_map.watersheds
+def build_inputs(dem):
+    return LandscapeInputs(
+        dem,
+        gpd.GeoDataFrame(geometry=[ROOF], crs=CRS_UTM),
+        gpd.GeoDataFrame({"width_m": []}, geometry=[], crs=CRS_UTM),
+    )
 
 
-def test_culvert_drains_upstream_pond_into_downstream_basin(basin_inputs):
-    write_culverts(basin_inputs["land_cover"], [grid_line((4.5, 4.5, 2), (4.5, 6.5, 0))])
-    disabled = Aquagraph(**basin_inputs, burn_culverts=False)
-    enabled = Aquagraph(**basin_inputs)
+def test_culvert_drains_upstream_pond_into_downstream_basin(tmp_path, basin_inputs):
+    terrain, surface, land_cover = basin_inputs
+    write_culverts(land_cover, [grid_line((4.5, 4.5, 2), (4.5, 6.5, 0))])
+    write_dem(terrain, surface, land_cover, tmp_path / "unburned.tif", burn_culverts=False)
+    write_dem(terrain, surface, land_cover, tmp_path / "burned.tif")
 
-    before = disabled.simulate(160)
-    after = enabled.simulate(160)
+    before = Aquagraph(build_inputs(tmp_path / "unburned.tif")).simulate(160)
+    after = Aquagraph(build_inputs(tmp_path / "burned.tif")).simulate(160)
     assert before[3, 4] > 0
     assert after[3, 4] == 0
     assert after[6, 4] > before[6, 4]

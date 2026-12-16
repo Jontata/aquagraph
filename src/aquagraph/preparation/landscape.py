@@ -8,12 +8,15 @@ import numpy as np
 import rasterio
 from rasterio import Affine
 from rasterio.crs import CRS
+from numpy.typing import NDArray
 from rasterio.features import geometry_mask, geometry_window
+from rasterio.windows import Window
 
+from ..inputs import LandscapeInputs
 from ..terrain import DepressionMap, build_depression_map
-from .culverts import burn_culverts as _burn_culverts
-from .elevation import merge_terrain_surface
-from .surfaces import add_surface_areas, create_surface_mapping
+from .surfaces import add_surface_areas, create_surface_mapping, soil_classes
+
+_TILE_SIZE = 512
 
 
 @dataclass(frozen=True)
@@ -25,16 +28,27 @@ class PreparedLandscape:
     surface_mapping: np.ndarray
 
 
+def _read_elevation(dem: rasterio.io.DatasetReader, window: Window) -> NDArray[np.float32]:
+    """Tiled windowed read; scale and offset applied, NoData as NaN."""
+    height, width = int(window.height), int(window.width)
+    elevation = np.empty((height, width), dtype=np.float32)
+    for row in range(0, height, _TILE_SIZE):
+        for col in range(0, width, _TILE_SIZE):
+            tile = Window(
+                window.col_off + col, window.row_off + row,
+                min(_TILE_SIZE, width - col), min(_TILE_SIZE, height - row),
+            )
+            values = dem.read(1, window=tile, masked=True).astype(np.float32)
+            values = values * dem.scales[0] + dem.offsets[0]
+            elevation[row:row + tile.height, col:col + tile.width] = values.filled(np.nan)
+    return elevation
+
+
 def prepare_landscape(
-    terrain_topography: str | Path,
-    surface_topography: str | Path,
-    land_cover: str | Path,
+    inputs: LandscapeInputs,
     *,
-    soil_properties: str | Path,
-    sewer_catchments: str | Path | None = None,
     simulation_boundaries: str | Path | None = None,
     minimum_volume_m3: float = 1.0,
-    burn_culverts: bool = True,
 ) -> PreparedLandscape:
     """Prepare terrain and surface areas once; return only results/metadata.
 
@@ -44,13 +58,8 @@ def prepare_landscape(
     """
     if not np.isfinite(minimum_volume_m3) or minimum_volume_m3 <= 0:
         raise ValueError("mimimum_depression_volume_m3 must be finite and positive.")
-    window = None
     domain_mask = None
-    with rasterio.open(terrain_topography) as terrain:
-        if terrain.crs is None or not terrain.crs.is_projected:
-            raise ValueError("Topography must use a projected CRS with metre units.")
-        if terrain.crs.linear_units_factor[1] != 1.0:
-            raise ValueError("Topography must use metre units.")
+    with rasterio.open(inputs.terrain) as terrain:
         crs = terrain.crs
         source_shape = terrain.shape
         if simulation_boundaries is not None:
@@ -73,11 +82,10 @@ def prepare_landscape(
             if not domain_mask.any():
                 raise ValueError("Simulation boundaries contain no raster pixel centres.")
         else:
+            window = Window(0, 0, terrain.width, terrain.height)
             transform = terrain.transform
+        elevation = _read_elevation(terrain, window)
     pixel_area_m2 = abs(transform.a * transform.e - transform.b * transform.d)
-    elevation = merge_terrain_surface(
-        terrain_topography, surface_topography, land_cover, window=window,
-    )
     open_boundary_mask = None
     if domain_mask is not None:
         elevation[~domain_mask] = np.nan
@@ -89,17 +97,14 @@ def prepare_landscape(
                 interior &= padded[1 + dy:1 + dy + height, 1 + dx:1 + dx + width]
         open_boundary_mask = domain_mask & ~interior
         del padded, interior, domain_mask
-    if burn_culverts:
-        _burn_culverts(elevation, land_cover, transform=transform, crs=crs)
     surface_mapping = create_surface_mapping(
-        land_cover, soil_properties,
-        transform=transform, crs=crs, valid_mask=np.isfinite(elevation),
-        sewer_catchments=sewer_catchments,
+        inputs.buildings, inputs.roads, soil=inputs.soil, sewered=inputs.sewered,
+        transform=transform, valid_mask=np.isfinite(elevation),
     )
     depression_map = build_depression_map(
         elevation, minimum_volume_m3=minimum_volume_m3,
         pixel_area_m2=pixel_area_m2, open_boundary_mask=open_boundary_mask,
     )
     del elevation, open_boundary_mask
-    depression_map = add_surface_areas(depression_map, surface_mapping)
+    depression_map = add_surface_areas(depression_map, surface_mapping, soil_classes(inputs.soil))
     return PreparedLandscape(depression_map, transform, crs, source_shape, surface_mapping)

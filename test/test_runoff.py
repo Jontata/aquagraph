@@ -14,6 +14,8 @@ from aquagraph.preparation.surfaces import add_surface_areas
 from aquagraph.runoff import curve_number_runoff_mm
 from aquagraph.terrain import SurfaceAreas, build_depression_map
 
+SOIL_LABELS = ("A", "B", "C", "D")
+
 
 class CurveNumberTests(unittest.TestCase):
     def test_metric_runoff_matches_independent_rational_reference_values(self):
@@ -75,7 +77,7 @@ class CatchmentRunoffTests(unittest.TestCase):
     def test_classes_are_evaluated_separately_before_summing_volumes(self):
         mixed = SurfaceAreas(
             house_area_m2=100, street_area_m2=50,
-            soil_areas_m2={1: 1000, 6: 500}, unknown_area_m2=10,
+            soil_areas_m2={"A": 1000, "C": 500}, unknown_area_m2=10,
         )
         empty = SurfaceAreas(0, 0, {}, 0)
         graph = replace(self.graph, nodes=tuple(
@@ -94,7 +96,7 @@ class CatchmentRunoffTests(unittest.TestCase):
     def test_sewered_and_nonsewered_partitions_use_their_own_curve_numbers_once(self):
         mixed = SurfaceAreas(
             house_area_m2=100, street_area_m2=50,
-            soil_areas_m2={1: 1000, 6: 500}, unknown_area_m2=10,
+            soil_areas_m2={"A": 1000, "C": 500}, unknown_area_m2=10,
             sewered_house_area_m2=40, sewered_street_area_m2=10,
         )
         graph = replace(self.graph, nodes=tuple(
@@ -116,12 +118,12 @@ class CatchmentRunoffTests(unittest.TestCase):
 
     def test_default_effective_cn_reduces_sewered_runoff_and_handles_dry_events(self):
         mapping = np.ones((3, 5), dtype=np.uint16)
-        mapping[1, 1:4] = [256, 257, 9]
-        graph = add_surface_areas(self.depressions, mapping).capacity_graph
+        mapping[1, 1:4] = [256, 257, 6]
+        graph = add_surface_areas(self.depressions, mapping, SOIL_LABELS).capacity_graph
         volumes = self.model.leaf_volumes_m3(graph, 52)
         self.assertAlmostEqual(volumes[1] * 1000, 2 * 21.079687, places=5)
         mapping[1, 1:3] = [2, 3]
-        unsewered = add_surface_areas(self.depressions, mapping).capacity_graph
+        unsewered = add_surface_areas(self.depressions, mapping, SOIL_LABELS).capacity_graph
         other = self.model.leaf_volumes_m3(unsewered, 52)
         self.assertLess(volumes[1], other[1])
         self.assertEqual(volumes[2], other[2])
@@ -147,13 +149,13 @@ class CatchmentRunoffTests(unittest.TestCase):
         _, captured = capture.apply(volumes, 10, model, [10])
         self.assertAlmostEqual(captured, 100 / 264)
 
-    def test_soil_override_applies_to_every_jb_class(self):
-        soils = {1: SurfaceAreas(0, 0, {1: 1000}, 0), 2: SurfaceAreas(0, 0, {6: 1000}, 0)}
+    def test_soil_override_applies_to_every_soil_group(self):
+        soils = {1: SurfaceAreas(0, 0, {"A": 1000}, 0), 2: SurfaceAreas(0, 0, {"C": 1000}, 0)}
         graph = replace(self.graph, nodes=tuple(
             replace(node, surface_areas=soils[node.node_id]) if node.node_id in soils else node
             for node in self.graph.nodes
         ))
-        model = replace(self.model, soil_curve_numbers={1: 50, 6: 40})
+        model = replace(self.model, soil_curve_numbers={"A": 50, "C": 40})
         self.assertEqual(model.leaf_volumes_m3(graph, 10), {1: 0, 2: 0})
         model = replace(model, initial_abstraction_ratio_by_class={"soil": 0})
         volumes = model.leaf_volumes_m3(graph, 10)
@@ -174,10 +176,11 @@ class CatchmentRunoffTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "surface-area"):
             self.model.leaf_volumes_m3(self.depressions.capacity_graph, 52)
         mapping = np.ones((3, 5), dtype=np.uint8)
-        mapping[1, 1] = 15  # JB 12, rather than unknown ground.
-        graph = add_surface_areas(self.depressions, mapping).capacity_graph
-        with self.assertRaisesRegex(ValueError, "JB \\[12\\]"):
-            self.model.leaf_volumes_m3(graph, 52)
+        mapping[1, 1] = 7  # Soil class D, rather than unknown ground.
+        graph = add_surface_areas(self.depressions, mapping, SOIL_LABELS).capacity_graph
+        model = replace(self.model, soil_curve_numbers={"A": 49, "B": 69, "C": 79})
+        with self.assertRaisesRegex(ValueError, r"soil classes \['D'\]"):
+            model.leaf_volumes_m3(graph, 52)
 
     def test_invalid_area_and_rainfall_without_any_watersheds_still_raise(self):
         bad = replace(
@@ -209,12 +212,13 @@ class RunoffConfigurationTests(unittest.TestCase):
         runoff["curve_numbers"]["house"] = 100
         runoff["curve_numbers"]["sewered_house"] = 60
         runoff["curve_numbers"]["sewered_street"] = 75
-        runoff["curve_numbers"]["soil_fair_grass_by_hsg"]["A"] = 80
-        runoff["soil_hsg_by_jb"][6] = "A"
+        runoff["curve_numbers"]["soil_by_class"]["A"] = 80
+        runoff["curve_numbers"]["soil_by_class"]["coarse sand"] = 60
         self.path.write_text(yaml.safe_dump(self.config), encoding="utf-8")
         model = load_runoff_model(self.path)
         self.assertEqual(model.house_curve_number, 100)
-        self.assertEqual(model.soil_curve_numbers[6], 80)
+        self.assertEqual(model.soil_curve_numbers["A"], 80)
+        self.assertEqual(model.soil_curve_numbers["coarse sand"], 60)
         self.assertEqual(model.initial_abstraction_ratio, 0)
         self.assertEqual(model.sewered_house_curve_number, 60)
         self.assertEqual(model.sewered_street_curve_number, 75)
@@ -256,9 +260,9 @@ class RunoffConfigurationTests(unittest.TestCase):
             lambda r: r["curve_numbers"].update(sewered_street=0),
             lambda r: r["curve_numbers"].pop("sewered_house"),
             lambda r: r["curve_numbers"].pop("sewered_street"),
-            lambda r: r["curve_numbers"].update(soil_fair_grass_by_hsg=None),
-            lambda r: r["soil_hsg_by_jb"].update({6: "X"}),
-            lambda r: r["soil_hsg_by_jb"].update({"6": "C"}),
+            lambda r: r["curve_numbers"].update(soil_by_class=None),
+            lambda r: r["curve_numbers"]["soil_by_class"].update(A=101),
+            lambda r: r["curve_numbers"]["soil_by_class"].update({1: 50}),
         ]
         for index, modify in enumerate(modifications):
             config = copy.deepcopy(self.config)

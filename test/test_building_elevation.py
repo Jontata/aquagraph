@@ -10,9 +10,8 @@ from rasterio.transform import from_origin
 from shapely.geometry import Polygon, box
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from create_building_elevation import create_building_elevation
-from aquagraph.preparation.elevation import merge_terrain_surface
+from preprocess.elevation import merge_terrain_surface
 
 
 class BuildingElevationTests(unittest.TestCase):
@@ -75,7 +74,9 @@ class BuildingElevationTests(unittest.TestCase):
             )
         self.assertFalse(output.exists())
         with self.assertRaisesRegex(ValueError, "same grid"):
-            merge_terrain_surface(self.root / "terrain.tif", self.root / "surface.tif", self.root / "unused.gpkg")
+            merge_terrain_surface(
+                self.root / "terrain.tif", self.root / "surface.tif", self.root / "unused.gpkg",
+            )
 
     def test_array_crosses_tile_boundary_and_applies_scales(self):
         terrain = np.ones((3, 520), dtype=np.float32)
@@ -107,7 +108,9 @@ class BuildingElevationTests(unittest.TestCase):
         data = np.ones((3, 3), dtype=np.float32)
         terrain = self.write_raster("terrain.tif", data)
         with self.assertRaisesRegex(ValueError, "overwrite an input"):
-            create_building_elevation(terrain, self.root / "surface.tif", self.root / "buildings.gpkg", terrain)
+            create_building_elevation(
+                terrain, self.root / "surface.tif", self.root / "buildings.gpkg", terrain,
+            )
         with rasterio.open(terrain) as source:
             np.testing.assert_array_equal(source.read(1), data)
 

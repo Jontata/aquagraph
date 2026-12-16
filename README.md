@@ -9,11 +9,11 @@ application.
 
 ### Terrain becomes a graph
 
-Bare-ground terrain supplies elevations, except inside building footprints,
-where surface elevations represent roof obstacles. By default, preparation
-burns GeoDanmark `dhmlinje` hydrological-correction lines into the merged
-terrain. Interpolated line elevations open paths through embankments with
-unlimited culvert capacity. Set `burn_culverts=False` to skip this step.
+The model takes one finished DEM. Preprocessing (`scripts/preprocess/dem.py`)
+builds it from bare-ground terrain, with surface elevations inside building
+footprints as roof obstacles, then burns GeoDanmark `dhmlinje`
+hydrological-correction lines into it. Interpolated line elevations open paths
+through embankments with unlimited culvert capacity.
 Eight-neighbour downhill routing groups cells draining to the same depression.
 Equal-height plateaus are routed together without changing their elevations.
 
@@ -81,28 +81,29 @@ Retained water is the volume stored in pools.
 Install from this repository with `python -m pip install .`.
 
 ```python
-from aquagraph import Aquagraph
+from aquagraph import Aquagraph, LandscapeInputs
 
-engine = Aquagraph(
-    terrain_topography="terrain.tif",
-    surface_topography="surface.tif",
-    land_cover="geodanmark.gpkg",
-    soil_properties="soil.geojson",
-    # simulation_boundaries="boundary.gpkg",
-    # sewer_catchments="sewers.gpkg",
+inputs = LandscapeInputs(
+    terrain="dem.tif",      # finished DEM: roofs merged, culverts burned
+    buildings=buildings,    # polygons
+    roads=roads,            # centrelines with width_m
+    soil=soil,              # optional polygons with a soil_class label
+    sewered=sewered,        # optional polygons served by a stormwater sewer
 )
+engine = Aquagraph(inputs)  # optional: simulation_boundaries="boundary.gpkg"
 depths_m = engine.simulate(rainfall_mm=52.0)
 ```
 
-Terrain and surface rasters must share a projected, metre-based grid.
-Land cover uses GeoDanmark `bygning` and `vejmidte` layers. By default it also
-requires the `dhmlinje` layer with 3D hydrological-correction lines, which are
-burned into the terrain. An empty layer is valid. Pass `burn_culverts=False`
-to skip the layer. Soil polygons supply `JB_nr`.
-Optional sewer polygons use existing `type1201a` status; where a sewered
-and an unsewered polygon overlap on a roof or street cell, the cell counts as
-sewered and a warning reports it. Bundled road widths and runoff assumptions
-provide defaults; `runoff_functions` accepts a runoff YAML override, which may
+`scripts/preprocess/inputs.py::build_inputs` builds these from the fetched Danish data for one study area's
+bounds. `LandscapeInputs` validates the layers once: the DEM is a tiled single-band
+GeoTIFF with explicit nodata in a projected metre CRS, and every layer shares
+that CRS with valid geometries. Roads are buffered by half their `width_m`.
+Each soil label needs a curve number in the runoff config (`curve_numbers.soil_by_class`; the defaults use
+hydrologic soil groups A-D). Ground without soil coverage is `unknown`. Sewered roofs and streets use the
+sewered curve numbers. The model never sees a data source's field names or
+codes; the adapters in `scripts/preprocess/` produce these layers from
+GeoDanmark, FVM soil and Plandata sewer data.
+Bundled runoff assumptions provide defaults; `runoff_functions` accepts a runoff YAML override, which may
 set `initial_abstraction_ratio_by_class` for per-class initial abstraction. The
 existing public parameter
 `mimimum_depression_volume_m3` controls depression simplification.

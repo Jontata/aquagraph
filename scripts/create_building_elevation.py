@@ -10,7 +10,7 @@ from rasterio.enums import Resampling
 from rasterio.plot import plotting_extent
 from rasterio.windows import Window
 
-from aquagraph.preparation.elevation import _iter_merged_tiles, _read_buildings
+from preprocess.elevation import _iter_merged_tiles, _read_buildings
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

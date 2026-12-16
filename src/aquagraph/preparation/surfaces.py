@@ -1,26 +1,21 @@
 """Classify temporary raster cells, then retain only per-node surface areas."""
 
-import warnings
 from dataclasses import replace
-from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
 from numpy.typing import NDArray
 from rasterio import Affine
-from rasterio.crs import CRS
 from rasterio.features import rasterize
-from rasterio.warp import transform_bounds
 from shapely.geometry import Polygon
 
-from ..config import load_road_widths
 from ..terrain import DepressionMap, SurfaceAreas
 
 NODATA = 0
 UNKNOWN = 1
 HOUSE = 2
 STREET = 3
-SOIL_OFFSET = 3
+SOIL_OFFSET = STREET + 1
 SEWERED_HOUSE = 256
 SEWERED_STREET = 257
 _TILE_SIZE = 512
@@ -31,32 +26,6 @@ def _grid_polygon(transform: Affine, height: int, width: int) -> Polygon:
         transform * (0, 0), transform * (width, 0),
         transform * (width, height), transform * (0, height),
     ])
-
-
-def _read_features(
-    path: str | Path,
-    *,
-    layer: str | None,
-    columns: list[str],
-    region: Polygon,
-    crs: CRS,
-    geometry_types: tuple[str, ...],
-) -> gpd.GeoDataFrame:
-    schema = gpd.read_file(path, layer=layer, rows=0)
-    if schema.crs is None:
-        raise ValueError(f"{path}: {layer or 'features'} need a CRS.")
-    if not set(columns).issubset(schema.columns):
-        raise ValueError(f"{path}: {layer or 'features'} require columns {columns}.")
-    bounds = transform_bounds(crs, schema.crs, *region.bounds, densify_pts=21)
-    features = gpd.read_file(path, layer=layer, columns=columns, bbox=bounds)
-    if (
-        features.geometry.isna().any() or features.geometry.is_empty.any()
-        or not features.geometry.is_valid.all()
-        or not features.geom_type.isin(geometry_types).all()
-    ):
-        raise ValueError(f"{path}: {layer or 'features'} contain invalid or unsupported geometries.")
-    features = features.to_crs(crs)
-    return features.loc[features.intersects(region)].copy()
 
 
 def _coverage(
@@ -75,96 +44,53 @@ def _coverage(
     ).astype(bool)
 
 
+def soil_classes(soil: gpd.GeoDataFrame | None) -> tuple[str, ...]:
+    """Soil labels in raster-code order: label i gets code SOIL_OFFSET + i."""
+    return () if soil is None else tuple(sorted(soil["soil_class"].unique()))
+
+
 def create_surface_mapping(
-    land_cover: str | Path,
-    soil_properties: str | Path,
+    buildings: gpd.GeoDataFrame,
+    roads: gpd.GeoDataFrame,
     *,
+    soil: gpd.GeoDataFrame | None = None,
+    sewered: gpd.GeoDataFrame | None = None,
     transform: Affine,
-    crs: CRS,
     valid_mask: NDArray[np.bool_],
-    config_path: str | Path | None = None,
-    sewer_catchments: str | Path | None = None,
 ) -> NDArray[np.uint8] | NDArray[np.uint16]:
-    """Return temporary classes on the exact depression grid, without file I/O writes.
+    """Return temporary classes on the exact depression grid from validated input layers.
 
-    Classes: 0 NoData, 1 unknown soil, 2 house, 3 street, 3 + JB_nr soil.
-    JB_nr must be an integer in [1, 252]. Each pixel centre has one class,
-    with priority house > street > soil. Fictitious road segments are ignored;
-    all other categories occurring near the grid require a configured width.
-    Road buffers use half the configured full width, with round end caps.
-    Uncovered valid ground remains unknown; conflicting exposed soil types
-    raise an error instead of depending on feature order.
+    Classes: 0 NoData, 1 unknown ground, 2 house, 3 street, then one code per soil_classes label.
+    Each pixel centre has one class, with priority house > street > soil. Road
+    centrelines are buffered by half their width_m, with round end caps.
+    Uncovered valid ground remains unknown; different soil classes overlapping
+    at an exposed pixel raise an error instead of depending on feature order.
 
-    With sewer_catchments, use a temporary uint16 grid: 2/3 are nonsewered
+    With a sewered layer, use a temporary uint16 grid: 2/3 are nonsewered
     house/street and 256/257 are sewered house/street, preserving soil codes.
-    Existing Plandata type1201a 1, 2 and 4 imply stormwater sewer service for
-    both roofs and roads. Types 3, 5, 6 and uncovered areas count as nonsewered.
-    Sewered coverage takes priority on overlapping house and street pixels.
-    Planned type1201b and completion years never establish a connection.
-    Without sewer data, no sewer connections are assumed and dtype is uint8.
+    Without it, no sewer connections are assumed and dtype is uint8.
     """
     if (
         valid_mask.ndim != 2 or not valid_mask.size
         or valid_mask.dtype != np.bool_
     ):
         raise ValueError("valid_mask must be a nonempty two-dimensional boolean grid.")
-    crs = CRS.from_user_input(crs)
-    if not crs.is_projected or crs.linear_units_factor[1] != 1:
-        raise ValueError("Surface mapping requires a projected metre CRS.")
     pixel_area_m2 = abs(transform.a * transform.e - transform.b * transform.d)
     if not np.isfinite(tuple(transform)).all() or pixel_area_m2 == 0:
         raise ValueError("Surface mapping requires a finite, nondegenerate grid transform.")
-    widths = load_road_widths(config_path)
     height, width = valid_mask.shape
-    region = _grid_polygon(transform, height, width)
-    houses = _read_features(
-        land_cover, layer="bygning", columns=[], region=region, crs=crs,
-        geometry_types=("Polygon", "MultiPolygon"),
-    )
-    margin = max(widths.values(), default=0) / 2
-    road_region = region.envelope.buffer(margin).envelope
-    roads = _read_features(
-        land_cover, layer="vejmidte", columns=["vejkategori"],
-        region=road_region, crs=crs, geometry_types=("LineString", "MultiLineString"),
-    )
-    roads = roads.loc[roads["vejkategori"] != "Fiktiv"].copy()
-    missing = roads.loc[~roads["vejkategori"].isin(widths), "vejkategori"]
-    if not missing.empty:
-        categories = sorted({str(value) for value in missing})
-        raise ValueError(f"Road categories need finite positive widths in config: {categories}.")
     if not roads.empty:
-        roads.geometry = roads.geometry.buffer(roads["vejkategori"].map(widths) / 2)
-    soils = _read_features(
-        soil_properties, layer=None, columns=["JB_nr"], region=region, crs=crs,
-        geometry_types=("Polygon", "MultiPolygon"),
-    )
-    soil_numbers = soils["JB_nr"].to_numpy(dtype=np.float64)
-    if (
-        not np.isfinite(soil_numbers).all()
-        or np.any(soil_numbers != np.floor(soil_numbers))
-        or np.any((soil_numbers < 1) | (soil_numbers > 252))
-    ):
-        raise ValueError("Soil JB_nr values must be integers from 1 through 252.")
-    soils = soils.assign(JB_nr=soil_numbers.astype(np.uint16))
-    soil_groups = list(soils.groupby("JB_nr"))
-    sewers = None
-    nonsewers = None
-    if sewer_catchments is not None:
-        catchments = _read_features(
-            sewer_catchments, layer=None, columns=["type1201a"], region=region, crs=crs,
-            geometry_types=("Polygon", "MultiPolygon"),
-        )
-        sewer_types = catchments["type1201a"]
-        if sewer_types.isna().any() or not sewer_types.isin((1, 2, 3, 4, 5, 6)).all():
-            raise ValueError("Existing sewer type1201a must contain integer codes 1 through 6.")
-        if not sewer_types.empty and sewer_types.dtype.kind not in "iu":
-            raise ValueError("Existing sewer type1201a must contain integer codes 1 through 6.")
-        served = sewer_types.isin((1, 2, 4))
-        sewers = catchments.loc[served]
-        nonsewers = catchments.loc[~served]
-    dtype = np.uint16 if sewer_catchments is not None else np.uint8
+        buffered = roads.geometry.buffer(roads["width_m"] / 2)
+        roads = gpd.GeoDataFrame(geometry=buffered, crs=roads.crs)
+    labels = soil_classes(soil)
+    if SOIL_OFFSET + len(labels) > SEWERED_HOUSE:
+        limit = SEWERED_HOUSE - SOIL_OFFSET
+        raise ValueError(f"At most {limit} soil classes fit the class raster.")
+    soil_groups = [] if soil is None else [
+        (SOIL_OFFSET + labels.index(label), frame) for label, frame in soil.groupby("soil_class")
+    ]
+    dtype = np.uint16 if sewered is not None else np.uint8
     result = np.empty(valid_mask.shape, dtype=dtype)
-    overlap_pixels = 0
     for row in range(0, height, _TILE_SIZE):
         for col in range(0, width, _TILE_SIZE):
             valid = valid_mask[row:row + _TILE_SIZE, col:col + _TILE_SIZE]
@@ -172,38 +98,29 @@ def create_surface_mapping(
             tile_region = _grid_polygon(tile_transform, *valid.shape)
             tile = np.where(valid, UNKNOWN, NODATA).astype(dtype)
             tile[valid & _coverage(roads, tile_region, tile_transform, valid.shape)] = STREET
-            tile[valid & _coverage(houses, tile_region, tile_transform, valid.shape)] = HOUSE
-            if sewers is not None and nonsewers is not None:
-                connected = _coverage(sewers, tile_region, tile_transform, valid.shape)
-                impervious = (tile == HOUSE) | (tile == STREET)
-                overlap_pixels += np.count_nonzero(
-                    impervious & connected
-                    & _coverage(nonsewers, tile_region, tile_transform, valid.shape)
-                )
+            tile[valid & _coverage(buildings, tile_region, tile_transform, valid.shape)] = HOUSE
+            if sewered is not None:
+                connected = _coverage(sewered, tile_region, tile_transform, valid.shape)
                 tile[(tile == HOUSE) & connected] = SEWERED_HOUSE
                 tile[(tile == STREET) & connected] = SEWERED_STREET
             exposed = tile == UNKNOWN
-            for jb_nr, group in soil_groups:
+            for soil_class, group in soil_groups:
                 covered = exposed & _coverage(group, tile_region, tile_transform, valid.shape)
-                soil_class = SOIL_OFFSET + int(jb_nr)
                 if np.any(covered & (tile != UNKNOWN) & (tile != soil_class)):
-                    raise ValueError("Different soil JB_nr classes overlap at exposed pixel centres.")
+                    raise ValueError("Different soil classes overlap at exposed pixel centres.")
                 tile[covered] = soil_class
             result[row:row + _TILE_SIZE, col:col + _TILE_SIZE] = tile
-    if overlap_pixels:
-        warnings.warn(
-            f"Sewered and unsewered polygons overlap on {overlap_pixels} house/street pixels "
-            f"({overlap_pixels * pixel_area_m2:g} m^2). These pixels are treated as sewered.",
-            stacklevel=2,
-        )
     return result
 
 
 def add_surface_areas(
     depressions: DepressionMap,
     surface_mapping: NDArray[np.uint8] | NDArray[np.uint16],
+    soil_labels: tuple[str, ...] = (),
 ) -> DepressionMap:
     """Consume class cells into exclusive m2 summaries; retain no class raster.
+
+    soil_labels names the soil codes in order (see soil_classes).
 
     Return a new map sharing its existing geometry. Each leaf watershed and
     its capacity node share one SurfaceAreas record; parent areas sum their
@@ -215,8 +132,10 @@ def add_surface_areas(
         or surface_mapping.dtype not in (np.dtype(np.uint8), np.dtype(np.uint16))
     ):
         raise ValueError("Surface classes must be a uint8/uint16 array matching the depression grid.")
-    if np.any(surface_mapping > SEWERED_STREET):
-        raise ValueError("Surface classes must use codes 0 through 257.")
+    last_class = STREET + len(soil_labels)
+    unused_codes = (surface_mapping > last_class) & (surface_mapping < SEWERED_HOUSE)
+    if np.any(unused_codes) or np.any(surface_mapping > SEWERED_STREET):
+        raise ValueError(f"Surface classes must use codes 0 through {last_class}, 256 or 257.")
     graph = depressions.capacity_graph
     class_count = SEWERED_STREET + 1
     counts = np.zeros((len(graph.nodes) + 1, class_count), dtype=np.int64)
@@ -242,9 +161,9 @@ def add_surface_areas(
             house_area_m2=float((node_counts[HOUSE] + node_counts[SEWERED_HOUSE]) * area),
             street_area_m2=float((node_counts[STREET] + node_counts[SEWERED_STREET]) * area),
             soil_areas_m2={
-                soil_class - SOIL_OFFSET: float(node_counts[soil_class] * area)
-                for soil_class in range(SOIL_OFFSET + 1, SEWERED_HOUSE)
-                if node_counts[soil_class]
+                label: float(node_counts[SOIL_OFFSET + index] * area)
+                for index, label in enumerate(soil_labels)
+                if node_counts[SOIL_OFFSET + index]
             },
             unknown_area_m2=float(node_counts[UNKNOWN] * area),
             sewered_house_area_m2=float(node_counts[SEWERED_HOUSE] * area),

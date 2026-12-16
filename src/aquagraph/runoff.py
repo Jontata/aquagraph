@@ -54,7 +54,7 @@ class CurveNumberRunoff:
     house_curve_number: float
     street_curve_number: float
     unknown_curve_number: float
-    soil_curve_numbers: dict[int, float]
+    soil_curve_numbers: dict[str, float]
     initial_abstraction_ratio: float
     sewered_house_curve_number: float
     sewered_street_curve_number: float
@@ -85,8 +85,8 @@ class CurveNumberRunoff:
         ]
         soil_ratio = self.initial_abstraction_ratio_for("soil")
         soil_depths = {
-            jb: curve_number_runoff_mm(rainfall, cn, initial_abstraction_ratio=soil_ratio)
-            for jb, cn in self.soil_curve_numbers.items()
+            group: curve_number_runoff_mm(rainfall, cn, initial_abstraction_ratio=soil_ratio)
+            for group, cn in self.soil_curve_numbers.items()
         }
         volumes = {}
         for node in graph.nodes[:graph.leaf_count]:
@@ -96,7 +96,8 @@ class CurveNumberRunoff:
             missing = set(areas.soil_areas_m2) - soil_depths.keys()
             if missing:
                 raise ValueError(
-                    f"Leaf {node.node_id} has no configured runoff parameters for JB {sorted(missing)}."
+                    f"Leaf {node.node_id} has no configured runoff parameters for soil classes "
+                    f"{sorted(missing)}."
                 )
             contributions = [(areas.unknown_area_m2, surface_depths[4])]
             for name, total_area, sewered_area, depths in (
@@ -113,7 +114,7 @@ class CurveNumberRunoff:
                     )
                 contributions.extend(((total - sewered, depths[0]), (sewered, depths[1])))
             contributions.extend(
-                (area, soil_depths[jb]) for jb, area in areas.soil_areas_m2.items()
+                (area, soil_depths[group]) for group, area in areas.soil_areas_m2.items()
             )
             amounts = []
             for area, depth in contributions:

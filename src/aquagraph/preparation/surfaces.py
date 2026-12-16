@@ -1,5 +1,6 @@
 """Classify temporary raster cells, then retain only per-node surface areas."""
 
+import warnings
 from dataclasses import replace
 from pathlib import Path
 
@@ -98,6 +99,7 @@ def create_surface_mapping(
     house/street and 256/257 are sewered house/street, preserving soil codes.
     Existing Plandata type1201a 1, 2 and 4 imply stormwater sewer service for
     both roofs and roads. Types 3, 5, 6 and uncovered areas count as nonsewered.
+    Sewered coverage takes priority on overlapping house and street pixels.
     Planned type1201b and completion years never establish a connection.
     Without sewer data, no sewer connections are assumed and dtype is uint8.
     """
@@ -109,10 +111,8 @@ def create_surface_mapping(
     crs = CRS.from_user_input(crs)
     if not crs.is_projected or crs.linear_units_factor[1] != 1:
         raise ValueError("Surface mapping requires a projected metre CRS.")
-    if (
-        not np.isfinite(tuple(transform)).all()
-        or abs(transform.a * transform.e - transform.b * transform.d) == 0
-    ):
+    pixel_area_m2 = abs(transform.a * transform.e - transform.b * transform.d)
+    if not np.isfinite(tuple(transform)).all() or pixel_area_m2 == 0:
         raise ValueError("Surface mapping requires a finite, nondegenerate grid transform.")
     widths = load_road_widths(config_path)
     height, width = valid_mask.shape
@@ -164,6 +164,7 @@ def create_surface_mapping(
         nonsewers = catchments.loc[~served]
     dtype = np.uint16 if sewer_catchments is not None else np.uint8
     result = np.empty(valid_mask.shape, dtype=dtype)
+    overlap_pixels = 0
     for row in range(0, height, _TILE_SIZE):
         for col in range(0, width, _TILE_SIZE):
             valid = valid_mask[row:row + _TILE_SIZE, col:col + _TILE_SIZE]
@@ -175,11 +176,10 @@ def create_surface_mapping(
             if sewers is not None and nonsewers is not None:
                 connected = _coverage(sewers, tile_region, tile_transform, valid.shape)
                 impervious = (tile == HOUSE) | (tile == STREET)
-                if np.any(
+                overlap_pixels += np.count_nonzero(
                     impervious & connected
                     & _coverage(nonsewers, tile_region, tile_transform, valid.shape)
-                ):
-                    raise ValueError("Conflicting existing sewer types overlap on house/street pixels.")
+                )
                 tile[(tile == HOUSE) & connected] = SEWERED_HOUSE
                 tile[(tile == STREET) & connected] = SEWERED_STREET
             exposed = tile == UNKNOWN
@@ -190,6 +190,12 @@ def create_surface_mapping(
                     raise ValueError("Different soil JB_nr classes overlap at exposed pixel centres.")
                 tile[covered] = soil_class
             result[row:row + _TILE_SIZE, col:col + _TILE_SIZE] = tile
+    if overlap_pixels:
+        warnings.warn(
+            f"Sewered and unsewered polygons overlap on {overlap_pixels} house/street pixels "
+            f"({overlap_pixels * pixel_area_m2:g} m^2). These pixels are treated as sewered.",
+            stacklevel=2,
+        )
     return result
 
 

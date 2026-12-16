@@ -5,11 +5,13 @@ from unittest.mock import patch
 
 import geopandas as gpd
 import numpy as np
+import rasterio
 from rasterio import Affine
 from rasterio.crs import CRS
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, Polygon
 
+from aquagraph.preparation import prepare_landscape
 from aquagraph.terrain import build_depression_map
 from aquagraph.preparation.surfaces import (
     SEWERED_HOUSE, SEWERED_STREET, add_surface_areas, create_surface_mapping,
@@ -219,19 +221,51 @@ class SurfaceMappingTests(unittest.TestCase):
         self.assertEqual(actual[2, 0], SEWERED_STREET)
         self.assertEqual(actual[5, 5], 0)
 
-    def test_invalid_missing_or_conflicting_existing_sewer_types_raise(self):
+    def test_invalid_or_missing_existing_sewer_types_raise(self):
         for code in (None, 0, 7, 2.5, "2", True):
             path = self.write_sewers([self.cells(0, 6, 0, 6)], [code])
             with self.subTest(code=code), self.assertRaisesRegex(ValueError, "type1201a"):
                 self.create(sewer_catchments=path)
-        path = self.write_sewers([self.cells(0, 6, 0, 6)] * 2, [2, 5])
-        with self.assertRaisesRegex(ValueError, "Conflicting"):
-            self.create(sewer_catchments=path)
         gpd.GeoDataFrame(
             {"type1201b": [2]}, geometry=[self.cells(0, 6, 0, 6)], crs="EPSG:25832",
         ).to_file(path, driver="GeoJSON")
         with self.assertRaisesRegex(ValueError, "type1201a"):
             self.create(sewer_catchments=path)
+
+    def test_sewered_wins_overlaps_and_warns_for_all_affected_pixels(self):
+        path = self.write_sewers([self.cells(0, 6, 0, 6)] * 2, [2, 5])
+        expected = self.expected().astype(np.uint16)
+        expected[expected == 2] = SEWERED_HOUSE
+        expected[expected == 3] = SEWERED_STREET
+        with (
+            patch("aquagraph.preparation.surfaces._TILE_SIZE", 2),
+            self.assertWarnsRegex(UserWarning, r"12 house/street pixels \(1\.92 m\^2\)"),
+        ):
+            actual = self.create(sewer_catchments=path)
+        np.testing.assert_array_equal(actual, expected)
+
+    def test_invalid_sewer_type_fails_before_depression_map_is_built(self):
+        terrain = self.root / "terrain.tif"
+        height, width = self.valid.shape
+        with rasterio.open(
+            terrain, "w", driver="GTiff", height=height, width=width,
+            count=1, dtype="float32", crs="EPSG:25832", transform=self.transform,
+        ):
+            pass
+        path = self.write_sewers([self.cells(0, 6, 0, 6)], [7])
+        with (
+            patch(
+                "aquagraph.preparation.landscape.merge_terrain_surface",
+                return_value=np.zeros(self.valid.shape, dtype=np.float32),
+            ),
+            patch("aquagraph.preparation.landscape.build_depression_map") as build,
+            self.assertRaisesRegex(ValueError, "type1201a must contain integer codes 1 through 6"),
+        ):
+            prepare_landscape(
+                terrain, self.root / "surface.tif", self.land_cover,
+                soil_properties=self.soil, sewer_catchments=path,
+            )
+        build.assert_not_called()
 
 
 class SurfaceAreaAggregationTests(unittest.TestCase):

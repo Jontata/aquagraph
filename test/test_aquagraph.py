@@ -264,7 +264,6 @@ class AquagraphInitializationTests(unittest.TestCase):
 
         def track_surface_mapping(*args, **kwargs):
             self.assertEqual(len(elevations), 1)
-            self.assertIsNone(elevations[0]())
             mapping = create_surface_mapping(*args, **kwargs)
             surface_mappings.append(weakref.ref(mapping))
             return mapping

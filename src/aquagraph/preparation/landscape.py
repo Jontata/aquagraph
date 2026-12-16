@@ -87,15 +87,15 @@ def prepare_landscape(
                 interior &= padded[1 + dy:1 + dy + height, 1 + dx:1 + dx + width]
         open_boundary_mask = domain_mask & ~interior
         del padded, interior, domain_mask
+    surface_mapping = create_surface_mapping(
+        land_cover, soil_properties,
+        transform=transform, crs=crs, valid_mask=np.isfinite(elevation),
+        sewer_catchments=sewer_catchments,
+    )
     depression_map = build_depression_map(
         elevation, minimum_volume_m3=minimum_volume_m3,
         pixel_area_m2=pixel_area_m2, open_boundary_mask=open_boundary_mask,
     )
     del elevation, open_boundary_mask
-    surface_mapping = create_surface_mapping(
-        land_cover, soil_properties,
-        transform=transform, crs=crs, valid_mask=depression_map.valid_mask,
-        sewer_catchments=sewer_catchments,
-    )
     depression_map = add_surface_areas(depression_map, surface_mapping)
     return PreparedLandscape(depression_map, transform, crs, source_shape, surface_mapping)

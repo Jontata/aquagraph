@@ -34,7 +34,39 @@ def _map_downhill(
     height, width = heights.shape
     indices = np.arange(heights.size, dtype=np.int64).reshape(heights.shape)
     offsets = [(dy, dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx]
-    flow_to = np.full(heights.shape, -1, dtype=np.int64)
+    flow_to = indices.copy()
+    has_equal = np.zeros(heights.shape, dtype=bool)
+
+    for row_start in range(0, height, 128):
+        row_stop = min(row_start + 128, height)
+        lowest = heights[row_start:row_stop].copy()
+        for dy, dx in offsets:
+            start = max(row_start, -dy)
+            stop = min(row_stop, height - dy)
+            if start >= stop:
+                continue
+            left = max(0, -dx)
+            right = min(width, width - dx)
+            cells = np.s_[start:stop, left:right]
+            adjacent = np.s_[start + dy:stop + dy, left + dx:right + dx]
+            neighbor_heights = heights[adjacent]
+            comparable = valid[cells] & valid[adjacent]
+            selected = np.zeros_like(comparable)
+            np.equal(heights[cells], neighbor_heights, out=selected, where=comparable)
+            has_equal[cells] |= selected
+
+            lowest_cells = lowest[start - row_start:stop - row_start, left:right]
+            np.less(neighbor_heights, lowest_cells, out=selected, where=comparable)
+            np.copyto(lowest_cells, neighbor_heights, where=selected)
+            np.copyto(flow_to[cells], indices[adjacent], where=selected)
+
+    flow_to[[0, -1], :] = heights.size
+    flow_to[:, [0, -1]] = heights.size
+    if open_boundary_mask is not None:
+        flow_to[np.ma.filled(open_boundary_mask, False)] = heights.size
+    flow_to[~valid] = -1
+    flow_to[has_equal] = -1
+
     flat_flow = flow_to.ravel()
     flat_heights = heights.ravel()
     flat_valid = valid.ravel()
@@ -46,7 +78,7 @@ def _map_downhill(
             if 0 <= row + dy < height and 0 <= col + dx < width:
                 yield (row + dy) * width + col + dx
 
-    for start in np.flatnonzero(flat_valid):
+    for start in np.flatnonzero(has_equal):
         if visited[start]:
             continue
         sink = int(start)

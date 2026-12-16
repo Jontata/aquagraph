@@ -17,9 +17,8 @@ are routed together without changing their elevations.
 Depressions form a fill/spill/merge hierarchy with elevation-volume storage
 curves. Water fills a depression, spills across its saddle, and joins a shared
 pool when neighbouring depressions fill. Small depressions below the configured
-volume threshold are simplified out of the visible hierarchy, but their natural
-storage is preserved as hidden retention for locally generated runoff. Incoming
-spill does not refill that uphill storage.
+volume threshold are simplified out of the hierarchy. The curve-number runoff
+model accounts for their storage through initial abstraction.
 
 ### Runoff belongs to the contributing watershed
 
@@ -28,9 +27,9 @@ watershed. Curve-number runoff converts rainfall in millimetres into local
 volumes, with separate assumptions for sewered roofs and streets. Sewer status
 changes runoff generation; it is not a hydraulic sewer-network simulation.
 
-Each event starts dry. Generated runoff is reduced by any road capture, fills
-natural retention, and is routed through the depression graph. Water leaving
-open domain boundaries is recorded as exterior outflow.
+Each event starts dry. After any road capture, the remaining runoff is routed
+through the depression graph. Water leaving open domain boundaries is recorded
+as exterior outflow.
 
 ### Observe assets without retaining a full-area raster
 
@@ -72,7 +71,7 @@ Event accounting follows:
 generated runoff = road capture + retained water + exterior outflow
 ```
 
-Retained water includes hidden natural storage.
+Retained water is the volume stored in pools.
 
 ## Python API
 

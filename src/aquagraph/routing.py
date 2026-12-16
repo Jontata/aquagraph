@@ -13,13 +13,11 @@ from .terrain.capacity import CapacityGraph
 
 @dataclass(frozen=True)
 class NodeWaterState:
-    """Pool and hidden volumes include descendants; sum active nodes only.
+    """Stored pool volumes include descendants; sum active nodes only.
 
     spillover_m3 is this call's transfer across the node's spill connection.
     Transfers can pass through several nodes and must not be summed as loss.
     Inactive parents/children have no independent water-surface level.
-    stored_volume_m3 is modeled pool water only; hidden_retained_volume_m3
-    is separate hillside storage and does not affect the water level.
     """
 
     node_id: int
@@ -27,12 +25,11 @@ class NodeWaterState:
     stored_volume_m3: float
     water_level_m: float | None
     spillover_m3: float
-    hidden_retained_volume_m3: float = 0.0
 
 
 @dataclass(frozen=True)
 class WaterAdditionResult:
-    """Event/batch accounting; retained_volume_m3 includes hidden hillside water."""
+    """Event/batch accounting; retained_volume_m3 is stored pool water."""
 
     capacity_graph: CapacityGraph
     nodes: tuple[NodeWaterState, ...]
@@ -41,7 +38,6 @@ class WaterAdditionResult:
     exterior_outflow_m3: float
     cumulative_added_volume_m3: float
     cumulative_exterior_outflow_m3: float
-    hidden_retained_volume_m3: float = 0.0
 
 
 class WaterSimulation:
@@ -57,13 +53,6 @@ class WaterSimulation:
         self._incremental_volume = np.zeros(len(capacity_graph.nodes), dtype=np.float64)
         self._active = np.zeros(len(capacity_graph.nodes), dtype=bool)
         self._active[:capacity_graph.leaf_count] = True
-        self._hidden_capacity = np.array([
-            node.hidden_storage_capacity_m3
-            for node in capacity_graph.nodes[:capacity_graph.leaf_count]
-        ], dtype=np.float64)
-        if not np.isfinite(self._hidden_capacity).all() or np.any(self._hidden_capacity < 0):
-            raise ValueError("Hidden storage capacities must be finite and nonnegative.")
-        self._hidden_volume = np.zeros(capacity_graph.leaf_count, dtype=np.float64)
         self._added_volume = 0.0
         self._exterior_outflow = 0.0
 
@@ -103,8 +92,7 @@ class WaterSimulation:
         Inputs must be finite nonnegative m3 keyed by existing leaf IDs.
         Invalid batches are rejected before modifying state. Existing state
         persists between calls; creating another WaterSimulation starts dry.
-        Direct leaf inputs fill that catchment's hidden hillside storage first.
-        Inter-pool spill bypasses hillside storage, which is not on its flow path.
+        Each leaf's input goes directly to its active pool.
         """
         additions = []
         for leaf_id, volume in volumes_m3.items():
@@ -124,14 +112,6 @@ class WaterSimulation:
         spillover = np.zeros(len(self.capacity_graph.nodes), dtype=np.float64)
         exterior = 0.0
         for leaf_id, amount in sorted(additions):
-            index = leaf_id - 1
-            available_hidden = self._hidden_capacity[index] - self._hidden_volume[index]
-            if amount >= available_hidden:
-                self._hidden_volume[index] = self._hidden_capacity[index]
-                amount -= available_hidden
-            else:
-                self._hidden_volume[index] += amount
-                amount = 0.0
             while amount > 0:
                 node_id = self._active_pool(leaf_id)
                 node = self.capacity_graph.node(node_id)
@@ -167,14 +147,11 @@ class WaterSimulation:
         self, spillover: NDArray[np.float64], added: float, exterior: float,
     ) -> WaterAdditionResult:
         volumes = self._incremental_volume.copy()
-        hidden = np.zeros(len(self.capacity_graph.nodes), dtype=np.float64)
-        hidden[:self.capacity_graph.leaf_count] = self._hidden_volume
         states = []
         for node in self.capacity_graph.nodes:
             index = node.node_id - 1
             if node.children is not None:
                 volumes[index] += sum(volumes[child - 1] for child in node.children)
-                hidden[index] = sum(hidden[child - 1] for child in node.children)
             active = bool(self._active[index])
             level = None
             if active:
@@ -190,10 +167,8 @@ class WaterSimulation:
                 )
             states.append(NodeWaterState(
                 node.node_id, active, float(volumes[index]), level, float(spillover[index]),
-                float(hidden[index]),
             ))
-        hidden_retained = math.fsum(self._hidden_volume)
-        retained = math.fsum((math.fsum(self._incremental_volume), hidden_retained))
+        retained = math.fsum(self._incremental_volume)
         if not math.isclose(
             retained + self._exterior_outflow, self._added_volume, rel_tol=1e-10, abs_tol=1e-9,
         ):
@@ -201,7 +176,6 @@ class WaterSimulation:
         return WaterAdditionResult(
             self.capacity_graph, tuple(states), added, retained, exterior,
             self._added_volume, self._exterior_outflow,
-            hidden_retained,
         )
 
     def render_depths(self) -> NDArray[np.float32]:

@@ -306,7 +306,7 @@ class AquagraphInitializationTests(unittest.TestCase):
                 engine.simulate(100)
         self.assertIs(engine.last_simulation, result)
 
-    def test_hidden_storage_is_retained_before_depths_and_resets_each_event(self):
+    def test_low_rain_fills_the_retained_pool_and_resets_each_event(self):
         engine = self.engine()
         elevation = np.full((3, 9), 9.0)
         elevation[1] = [2, 0, 1, 2, 4, 3.5, 4, 6, 9]
@@ -319,13 +319,11 @@ class AquagraphInitializationTests(unittest.TestCase):
         area = sum(w.catchment_area_m2 for w in engine.depression_map.watersheds)
         rainfall = 0.25 / area * 1000
         for _ in range(2):
-            np.testing.assert_array_equal(engine.simulate(rainfall), 0)
-            self.assertAlmostEqual(engine.last_simulation.hidden_retained_volume_m3, 0.25)
+            depth = engine.simulate(rainfall)
+            np.testing.assert_array_equal(depth[1], [0, 0.25, 0, 0, 0, 0, 0, 0, 0])
             self.assertAlmostEqual(engine.last_simulation.retained_volume_m3, 0.25)
-        self.assertGreater(float(engine.simulate(1000).max()), 0)
-        self.assertEqual(engine.last_simulation.hidden_retained_volume_m3, 0.5)
         np.testing.assert_array_equal(engine.simulate(0), 0)
-        self.assertEqual(engine.last_simulation.hidden_retained_volume_m3, 0)
+        self.assertEqual(engine.last_simulation.retained_volume_m3, 0)
 
 
 if __name__ == "__main__":

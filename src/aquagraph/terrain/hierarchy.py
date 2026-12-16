@@ -37,8 +37,6 @@ class VolumeDepressionMapping:
 
     Spill/floor/sink/storage vectors are indexed by group ID; 0 is unused.
     Depths describe separate filling-to-spill states, not one rainfall event.
-    absorbed_fill_level_m is indexed by original basin ID, not group ID:
-    it records the fill ceiling of absorbed components, -inf for retained roots.
     """
 
     catchment_labels: NDArray[np.int64]
@@ -48,7 +46,6 @@ class VolumeDepressionMapping:
     floor_elevation_m: NDArray[np.float64]
     sink_indices: NDArray[np.int64]
     storage_volume_m3: NDArray[np.float64]
-    absorbed_fill_level_m: NDArray[np.float64]
 
 
 def _find_root(parent: NDArray[np.int64], index: int) -> int:
@@ -168,7 +165,6 @@ def map_volume_depressions(
     stops = np.searchsorted(heights[order], hierarchy.edge_spill_m)
     reference = float(np.min(heights[np.isfinite(heights)]))
     position = 0
-    absorptions: list[tuple[int, int, float]] = []
     activation_chunk_size = 65_536
     for (a, b), saddle, stop in zip(hierarchy.edge_basins, hierarchy.edge_spill_m, stops):
         for start in range(position, stop, activation_chunk_size):
@@ -208,19 +204,11 @@ def map_volume_depressions(
         else:
             survivor, absorbed = rb, ra
         parent[absorbed] = survivor
-        absorptions.append((absorbed, survivor, float(saddle)))
         wet_count[survivor] += wet_count[absorbed]
         elevation_sum[survivor] += elevation_sum[absorbed]
 
     del order
-    fill_levels = np.full(parent.size, -np.inf, dtype=np.float64)
-    # Later absorptions can raise a whole previously merged small component.
-    for absorbed, survivor, saddle in reversed(absorptions):
-        fill_levels[absorbed] = max(saddle, fill_levels[survivor])
-    result = _map_basin_groups(
-        hierarchy, parent, pixel_area_m2=pixel_area_m2,
-        absorbed_fill_level_m=fill_levels,
-    )
+    result = _map_basin_groups(hierarchy, parent, pixel_area_m2=pixel_area_m2)
     if not np.all(result.storage_volume_m3[1:] >= minimum_volume_m3):
         raise RuntimeError("Retained basin does not meet the minimum volume at its spill.")
     return result
@@ -229,7 +217,6 @@ def map_volume_depressions(
 def _map_basin_groups(
     hierarchy: DepressionHierarchy, parent: NDArray[np.int64], *,
     pixel_area_m2: float,
-    absorbed_fill_level_m: NDArray[np.float64],
 ) -> VolumeDepressionMapping:
     floors = hierarchy.basin_floor_m
     roots = np.array([_find_root(parent, i) for i in range(parent.size)], dtype=np.int64)
@@ -284,7 +271,6 @@ def _map_basin_groups(
     storage[0] = np.nan
     return VolumeDepressionMapping(
         catchments, depressions, depth, spill, group_floors, group_sinks, storage,
-        absorbed_fill_level_m,
     )
 
 

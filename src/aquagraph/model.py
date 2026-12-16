@@ -73,11 +73,9 @@ class Aquagraph:
         Starts dry, using class/sewer-specific CNs and instantaneous fill/spill/merge.
         Raster NoData stays NaN; registered queries return a 1D depth vector.
         No pond drainage or time stepping is modeled. Road capacities capture
-        only generated runoff on mapped street cells, before natural retention.
+        only generated runoff on mapped street cells, before pool routing.
         last_simulation records the latest successful event's
         retained volumes and spill/exterior transfers, without caching depths.
-        Catchment runoff fills hidden hillside storage before reaching pools;
-        last_simulation.hidden_retained_volume_m3 reports that invisible water.
         """
         graph = self.depression_map.capacity_graph if self.depression_map is not None else self.capacity_graph
         volumes = self._runoff_model.leaf_volumes_m3(graph, rainfall_mm)

@@ -1,6 +1,5 @@
 import math
 import unittest
-from dataclasses import replace
 
 import numpy as np
 
@@ -17,44 +16,7 @@ def two_pool_map():
     )
 
 
-def hillside_map():
-    row = [2, 0, 1, 2, 4, 3.5, 4, 5, 4.5, 5, 6, 5.5, 6, 7, 6.5, 7, 9]
-    elevation = np.full((3, len(row)), 9.0)
-    elevation[1] = row
-    return build_depression_map(elevation, minimum_volume_m3=1, pixel_area_m2=1)
-
-
 class CapacityGraphTests(unittest.TestCase):
-    def test_hidden_storage_counts_hillside_ponds_without_nested_or_pool_overlap(self):
-        cases = (
-            ([2, 0, 1, 2, 4, 3.5, 4, 6, 9], 1, 0.5),
-            ([2, 0, 0, 1, 2, 4, 3.5, 3.75, 3.5, 4, 9], 2, 1.25),
-            ([2, 0, 1, 2.25, 1.75, 2.25, 9], 1, 0.25),
-            ([5, 0, 2, 1.5, 3, 5], 1, 0),
-            ([5, 0, 3, 1, 4, 3.5, 4, 5], 1, 0),
-            ([5, 0, 3, 1, 6, 5.5, 6, 9], 1, 0.5),
-        )
-        for row, threshold, expected in cases:
-            with self.subTest(row=row):
-                elevation = np.full((3, len(row)), 9.0)
-                elevation[1] = row
-                result = build_depression_map(
-                    elevation, minimum_volume_m3=threshold, pixel_area_m2=1,
-                )
-                self.assertEqual(
-                    sum(w.hidden_storage_capacity_m3 for w in result.watersheds), expected,
-                )
-                graph = result.capacity_graph
-                self.assertEqual(
-                    sum(n.hidden_storage_capacity_m3 for n in graph.nodes if n.parent_id == 0),
-                    expected,
-                )
-                for watershed in result.watersheds:
-                    self.assertEqual(
-                        watershed.hidden_storage_capacity_m3,
-                        graph.node(watershed.watershed_id).hidden_storage_capacity_m3,
-                    )
-
     def test_binary_parent_has_exact_merge_spill_and_storage_endpoints(self):
         depression_map = two_pool_map()
         graph = depression_map.capacity_graph
@@ -143,55 +105,41 @@ class CapacityGraphTests(unittest.TestCase):
 
 
 class WaterSimulationTests(unittest.TestCase):
-    def test_four_small_ponds_fill_before_visible_storage_and_preserve_mass(self):
-        result = hillside_map()
-        graph = result.capacity_graph
-        self.assertEqual(graph.nodes[0].hidden_storage_capacity_m3, 2)
-        self.assertEqual(graph.nodes[0].capacity_m3, 3)
+    def test_additions_fill_the_retained_pool_and_preserve_mass(self):
+        elevation = [[9] * 9, [2, 0, 1, 2, 4, 3.5, 4, 6, 9], [9] * 9]
+        graph = build_depression_map(
+            elevation, minimum_volume_m3=1, pixel_area_m2=1,
+        ).capacity_graph
+        self.assertEqual(graph.leaf_count, 1)
         simulation = WaterSimulation(graph)
         first = simulation.add_water({1: 1.5})
-        self.assertEqual(first.hidden_retained_volume_m3, 1.5)
-        self.assertEqual(first.nodes[0].stored_volume_m3, 0)
-        np.testing.assert_array_equal(render_depths(first), 0)
+        self.assertEqual(first.nodes[0].stored_volume_m3, 1.5)
+        np.testing.assert_array_equal(render_depths(first)[1], [0, 1.25, 0.25, 0, 0, 0, 0, 0, 0])
         with self.assertRaises(ValueError):
             simulation.add_water({1: 0.5, 0: 1})
-        self.assertEqual(simulation.snapshot().hidden_retained_volume_m3, 1.5)
-        filled = simulation.add_water({1: 0.5})
-        np.testing.assert_array_equal(render_depths(filled), 0)
-        visible = simulation.add_water({1: 1})
-        self.assertEqual(visible.hidden_retained_volume_m3, 2)
-        self.assertEqual(float(render_depths(visible).sum()), 1)
+        self.assertEqual(simulation.snapshot().retained_volume_m3, 1.5)
         full = simulation.add_water({1: 10})
-        self.assertEqual(full.retained_volume_m3, 5)
-        self.assertEqual(full.hidden_retained_volume_m3, 2)
-        self.assertEqual(full.exterior_outflow_m3, 8)
-        self.assertEqual(full.cumulative_added_volume_m3, 13)
+        self.assertEqual(full.retained_volume_m3, 3)
+        self.assertEqual(full.exterior_outflow_m3, 8.5)
+        self.assertEqual(full.cumulative_added_volume_m3, 11.5)
         self.assertEqual(float(render_depths(full).sum()), 3)
-        self.assertEqual(first.hidden_retained_volume_m3, 1.5)
-        self.assertEqual(WaterSimulation(graph).snapshot().hidden_retained_volume_m3, 0)
+        self.assertEqual(first.retained_volume_m3, 1.5)
+        self.assertEqual(WaterSimulation(graph).snapshot().retained_volume_m3, 0)
 
-    def test_spill_bypasses_hillside_storage_and_hidden_water_survives_pool_merges(self):
-        graph = two_pool_map().capacity_graph
-        left, right, parent = graph.nodes
-        graph = replace(graph, nodes=(
-            left, replace(right, hidden_storage_capacity_m3=0.5),
-            replace(parent, hidden_storage_capacity_m3=0.5),
-        ))
-        simulation = WaterSimulation(graph)
+    def test_spill_and_direct_additions_are_preserved_across_pool_merges(self):
+        simulation = WaterSimulation(two_pool_map().capacity_graph)
         spilled = simulation.add_water({1: 2.5})
         self.assertEqual(spilled.nodes[1].stored_volume_m3, 0.5)
-        self.assertEqual(spilled.hidden_retained_volume_m3, 0)
         simulation.add_water({2: 0.25})
-        merged = simulation.add_water({1: 0.5})
+        merged = simulation.add_water({1: 0.25})
         self.assertTrue(merged.nodes[2].active)
         self.assertEqual(merged.nodes[2].stored_volume_m3, 3)
-        self.assertEqual(merged.nodes[2].hidden_retained_volume_m3, 0.25)
-        self.assertEqual(merged.retained_volume_m3, 3.25)
+        self.assertEqual(merged.retained_volume_m3, 3)
         updated = simulation.add_water({2: 0.5})
-        self.assertEqual(updated.hidden_retained_volume_m3, 0.5)
-        self.assertEqual(updated.nodes[2].stored_volume_m3, 3.25)
-        self.assertAlmostEqual(
-            sum(n.stored_volume_m3 + n.hidden_retained_volume_m3 for n in updated.nodes if n.active),
+        self.assertEqual(updated.nodes[2].stored_volume_m3, 3.5)
+        self.assertEqual(updated.retained_volume_m3, 3.5)
+        self.assertEqual(
+            sum(node.stored_volume_m3 for node in updated.nodes if node.active),
             updated.retained_volume_m3,
         )
 

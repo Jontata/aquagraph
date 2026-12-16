@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from .runoff import CurveNumberRunoff, _curve_number, _number
+from .runoff import CurveNumberRunoff, _abstraction_ratio, _curve_number
 
 DEFAULT_CONFIG_PATH = Path(__file__).with_name("defaults.yaml")
 
@@ -46,9 +46,13 @@ def load_runoff_model(config_path: str | Path | None = None) -> CurveNumberRunof
         raise ValueError("Runoff rainfall and depth units must both be mm.")
     if runoff.get("antecedent_moisture_condition") != "II":
         raise ValueError("Only antecedent moisture condition II is supported.")
-    ratio = _number(runoff.get("initial_abstraction_ratio"), "initial_abstraction_ratio")
-    if not 0 <= ratio <= 1:
-        raise ValueError("initial_abstraction_ratio must be between 0 and 1.")
+    ratio = _abstraction_ratio(runoff.get("initial_abstraction_ratio"), "initial_abstraction_ratio")
+    ratio_key = "initial_abstraction_ratio_by_class"
+    ratios = {}
+    for surface_class, value in _mapping(runoff.get(ratio_key, {}), ratio_key).items():
+        if surface_class not in ("house", "sewered_house", "street", "sewered_street", "unknown", "soil"):
+            raise ValueError(f"{ratio_key} has an unknown runoff class {surface_class!r}.")
+        ratios[surface_class] = _abstraction_ratio(value, f"{ratio_key}.{surface_class}")
     numbers = _mapping(runoff.get("curve_numbers"), "runoff.curve_numbers")
     soil_table = _mapping(
         numbers.get("soil_fair_grass_by_hsg"), "runoff.curve_numbers.soil_fair_grass_by_hsg",
@@ -77,4 +81,5 @@ def load_runoff_model(config_path: str | Path | None = None) -> CurveNumberRunof
         sewered_street_curve_number=_curve_number(
             numbers.get("sewered_street"), "Sewered street curve number",
         ),
+        initial_abstraction_ratio_by_class=ratios,
     )

@@ -1,7 +1,7 @@
 """Event-based SCS curve-number runoff from exclusive catchment surface areas."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from numbers import Real
 from .terrain.capacity import CapacityGraph
 
@@ -19,6 +19,13 @@ def _curve_number(value: object, name: str) -> float:
     return number
 
 
+def _abstraction_ratio(value: object, name: str) -> float:
+    ratio = _number(value, name)
+    if not 0 <= ratio <= 1:
+        raise ValueError(f"{name} must be between 0 and 1.")
+    return ratio
+
+
 def curve_number_runoff_mm(
     rainfall_mm: float,
     curve_number: float,
@@ -30,9 +37,7 @@ def curve_number_runoff_mm(
     if rainfall < 0:
         raise ValueError("rainfall_mm must be nonnegative.")
     cn = _curve_number(curve_number, "curve_number")
-    ratio = _number(initial_abstraction_ratio, "initial_abstraction_ratio")
-    if not 0 <= ratio <= 1:
-        raise ValueError("initial_abstraction_ratio must be between 0 and 1.")
+    ratio = _abstraction_ratio(initial_abstraction_ratio, "initial_abstraction_ratio")
     retention = 25400 / cn - 254
     if not math.isfinite(retention):
         raise ValueError("curve_number produces nonfinite potential retention.")
@@ -53,6 +58,12 @@ class CurveNumberRunoff:
     initial_abstraction_ratio: float
     sewered_house_curve_number: float
     sewered_street_curve_number: float
+    initial_abstraction_ratio_by_class: dict[str, float] = field(default_factory=dict)
+
+    def initial_abstraction_ratio_for(self, surface_class: str) -> float:
+        return self.initial_abstraction_ratio_by_class.get(
+            surface_class, self.initial_abstraction_ratio,
+        )
 
     def leaf_volumes_m3(self, graph: CapacityGraph, rainfall_mm: float) -> dict[int, float]:
         """Partition leaf areas before runoff; sewer effects use effective CNs."""
@@ -61,18 +72,20 @@ class CurveNumberRunoff:
             raise ValueError("rainfall_mm must be nonnegative.")
         surface_depths = [
             curve_number_runoff_mm(
-                rainfall, cn, initial_abstraction_ratio=self.initial_abstraction_ratio,
+                rainfall, cn,
+                initial_abstraction_ratio=self.initial_abstraction_ratio_for(surface_class),
             )
-            for cn in (
-                self.house_curve_number, self.sewered_house_curve_number,
-                self.street_curve_number, self.sewered_street_curve_number,
-                self.unknown_curve_number,
+            for surface_class, cn in (
+                ("house", self.house_curve_number),
+                ("sewered_house", self.sewered_house_curve_number),
+                ("street", self.street_curve_number),
+                ("sewered_street", self.sewered_street_curve_number),
+                ("unknown", self.unknown_curve_number),
             )
         ]
+        soil_ratio = self.initial_abstraction_ratio_for("soil")
         soil_depths = {
-            jb: curve_number_runoff_mm(
-                rainfall, cn, initial_abstraction_ratio=self.initial_abstraction_ratio,
-            )
+            jb: curve_number_runoff_mm(rainfall, cn, initial_abstraction_ratio=soil_ratio)
             for jb, cn in self.soil_curve_numbers.items()
         }
         volumes = {}

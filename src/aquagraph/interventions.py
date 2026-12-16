@@ -72,9 +72,13 @@ class RoadCapture:
             raise ValueError("Road capacities must be a finite nonnegative vector in input road order.")
         depths = np.array([
             curve_number_runoff_mm(
-                rainfall_mm, cn, initial_abstraction_ratio=model.initial_abstraction_ratio,
+                rainfall_mm, cn,
+                initial_abstraction_ratio=model.initial_abstraction_ratio_for(surface_class),
             ) / 1000
-            for cn in (model.street_curve_number, model.sewered_street_curve_number)
+            for surface_class, cn in (
+                ("street", model.street_curve_number),
+                ("sewered_street", model.sewered_street_curve_number),
+            )
         ])
         runoff = self.areas_m2 * depths[self.sewered.astype(int)]
         captured = np.minimum(runoff, capacities[self.road_indices] * self.capacity_weights)

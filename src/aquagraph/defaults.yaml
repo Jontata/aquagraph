@@ -24,6 +24,9 @@ runoff:
   rainfall_depth_unit: mm
   runoff_depth_unit: mm
   initial_abstraction_ratio: 0.2
+  # Omitted classes use initial_abstraction_ratio.
+  # initial_abstraction_ratio_by_class:
+  #   street: 0.05
   antecedent_moisture_condition: II
 
   # Rainfall depth is supplied by the caller, not sampled by this library.

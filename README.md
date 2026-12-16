@@ -96,7 +96,8 @@ Terrain and surface rasters must share a projected, metre-based grid.
 Land cover uses GeoDanmark `bygning` and `vejmidte` layers; soil polygons supply
 `JB_nr`. Optional sewer polygons use existing `type1201a` status. Bundled road
 widths and runoff assumptions provide defaults; `runoff_functions` accepts a
-runoff YAML override. The existing public parameter
+runoff YAML override, which may set `initial_abstraction_ratio_by_class` for
+per-class initial abstraction. The existing public parameter
 `mimimum_depression_volume_m3` controls depression simplification.
 
 For graph-only operation, also pass `observations` as a georeferenced

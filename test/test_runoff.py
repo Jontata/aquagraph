@@ -9,6 +9,7 @@ import numpy as np
 import yaml
 
 from aquagraph.config import DEFAULT_CONFIG_PATH, load_runoff_model
+from aquagraph.interventions import RoadCapture
 from aquagraph.preparation.surfaces import add_surface_areas
 from aquagraph.runoff import curve_number_runoff_mm
 from aquagraph.terrain import SurfaceAreas, build_depression_map
@@ -126,6 +127,39 @@ class CatchmentRunoffTests(unittest.TestCase):
         self.assertEqual(volumes[2], other[2])
         self.assertEqual(self.model.leaf_volumes_m3(graph, 0), {1: 0, 2: 0})
 
+    def test_street_ratio_override_changes_runoff_and_road_capture(self):
+        streets = SurfaceAreas(0, 1000, {}, 0)
+        graph = replace(self.graph, nodes=tuple(
+            replace(node, surface_areas=streets) if node.node_id == 1 else node
+            for node in self.graph.nodes
+        ))
+        model = replace(
+            self.model, street_curve_number=50,
+            initial_abstraction_ratio_by_class={"street": 0},
+        )
+        volumes = model.leaf_volumes_m3(graph, 10)
+        self.assertAlmostEqual(volumes[1], 100 / 264)
+        capture = RoadCapture(
+            road_count=1, road_indices=np.array([0]), leaf_ids=np.array([1]),
+            sewered=np.array([False]), areas_m2=np.array([1000]),
+            capacity_weights=np.array([1.0]),
+        )
+        _, captured = capture.apply(volumes, 10, model, [10])
+        self.assertAlmostEqual(captured, 100 / 264)
+
+    def test_soil_override_applies_to_every_jb_class(self):
+        soils = {1: SurfaceAreas(0, 0, {1: 1000}, 0), 2: SurfaceAreas(0, 0, {6: 1000}, 0)}
+        graph = replace(self.graph, nodes=tuple(
+            replace(node, surface_areas=soils[node.node_id]) if node.node_id in soils else node
+            for node in self.graph.nodes
+        ))
+        model = replace(self.model, soil_curve_numbers={1: 50, 6: 40})
+        self.assertEqual(model.leaf_volumes_m3(graph, 10), {1: 0, 2: 0})
+        model = replace(model, initial_abstraction_ratio_by_class={"soil": 0})
+        volumes = model.leaf_volumes_m3(graph, 10)
+        self.assertAlmostEqual(volumes[1], 100 / 264)
+        self.assertAlmostEqual(volumes[2], 100 / 391)
+
     def test_sewered_area_must_be_a_finite_nonnegative_subset_of_its_surface(self):
         for field in ("sewered_house_area_m2", "sewered_street_area_m2"):
             for value in (-1, 11, np.nan, np.inf, "2", True):
@@ -184,6 +218,30 @@ class RunoffConfigurationTests(unittest.TestCase):
         self.assertEqual(model.initial_abstraction_ratio, 0)
         self.assertEqual(model.sewered_house_curve_number, 60)
         self.assertEqual(model.sewered_street_curve_number, 75)
+
+    def test_loads_class_ratios_and_uses_global_ratio_for_omitted_classes(self):
+        runoff = self.config["runoff"]
+        runoff["initial_abstraction_ratio"] = 0.3
+        overrides = {"street": 0, "sewered_street": 1, "soil": 0.1}
+        runoff["initial_abstraction_ratio_by_class"] = overrides
+        self.path.write_text(yaml.safe_dump(self.config), encoding="utf-8")
+        model = load_runoff_model(self.path)
+        self.assertEqual(model.initial_abstraction_ratio_by_class, overrides)
+        self.assertEqual(model.initial_abstraction_ratio_for("house"), 0.3)
+
+    def test_invalid_class_ratios_raise_explicitly(self):
+        key = "initial_abstraction_ratio_by_class"
+        for overrides, message in (
+            (None, rf"{key} must be a mapping"),
+            ({"vegetation": 0.2}, rf"{key}.*unknown runoff class 'vegetation'"),
+            ({"street": "0.2"}, rf"{key}\.street must be a finite number"),
+            ({"soil": 1.1}, rf"{key}\.soil must be between 0 and 1"),
+        ):
+            with self.subTest(overrides=overrides):
+                self.config["runoff"][key] = overrides
+                self.path.write_text(yaml.safe_dump(self.config), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, message):
+                    load_runoff_model(self.path)
 
     def test_invalid_or_unsupported_configuration_raises_explicitly(self):
         modifications = [

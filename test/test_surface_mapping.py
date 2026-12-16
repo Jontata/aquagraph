@@ -263,7 +263,7 @@ class SurfaceMappingTests(unittest.TestCase):
         ):
             prepare_landscape(
                 terrain, self.root / "surface.tif", self.land_cover,
-                soil_properties=self.soil, sewer_catchments=path,
+                soil_properties=self.soil, sewer_catchments=path, burn_culverts=False,
             )
         build.assert_not_called()
 

@@ -11,6 +11,7 @@ from rasterio.crs import CRS
 from rasterio.features import geometry_mask, geometry_window
 
 from ..terrain import DepressionMap, build_depression_map
+from .culverts import burn_culverts as _burn_culverts
 from .elevation import merge_terrain_surface
 from .surfaces import add_surface_areas, create_surface_mapping
 
@@ -33,6 +34,7 @@ def prepare_landscape(
     sewer_catchments: str | Path | None = None,
     simulation_boundaries: str | Path | None = None,
     minimum_volume_m3: float = 1.0,
+    burn_culverts: bool = True,
 ) -> PreparedLandscape:
     """Prepare terrain and surface areas once; return only results/metadata.
 
@@ -87,6 +89,8 @@ def prepare_landscape(
                 interior &= padded[1 + dy:1 + dy + height, 1 + dx:1 + dx + width]
         open_boundary_mask = domain_mask & ~interior
         del padded, interior, domain_mask
+    if burn_culverts:
+        _burn_culverts(elevation, land_cover, transform=transform, crs=crs)
     surface_mapping = create_surface_mapping(
         land_cover, soil_properties,
         transform=transform, crs=crs, valid_mask=np.isfinite(elevation),

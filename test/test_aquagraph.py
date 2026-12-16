@@ -45,6 +45,10 @@ class AquagraphInitializationTests(unittest.TestCase):
             crs="EPSG:25832",
         ).to_file(self.root / "buildings.gpkg", layer="vejmidte", driver="GPKG")
         gpd.GeoDataFrame(
+            geometry=[LineString([(500010, 6300010, 4), (500011, 6300011, 4)])],
+            crs="EPSG:25832",
+        ).to_file(self.root / "buildings.gpkg", layer="dhmlinje", driver="GPKG")
+        gpd.GeoDataFrame(
             {"JB_nr": [6]},
             geometry=[box(500000, 6299996.5, 500003.5, 6300000)], crs="EPSG:25832",
         ).to_file(self.root / "soil.geojson", driver="GeoJSON")

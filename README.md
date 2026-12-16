@@ -10,9 +10,12 @@ application.
 ### Terrain becomes a graph
 
 Bare-ground terrain supplies elevations, except inside building footprints,
-where surface elevations represent roof obstacles. Eight-neighbour downhill
-routing groups cells draining to the same depression. Equal-height plateaus
-are routed together without changing their elevations.
+where surface elevations represent roof obstacles. By default, preparation
+burns GeoDanmark `dhmlinje` hydrological-correction lines into the merged
+terrain. Interpolated line elevations open paths through embankments with
+unlimited culvert capacity. Set `burn_culverts=False` to skip this step.
+Eight-neighbour downhill routing groups cells draining to the same depression.
+Equal-height plateaus are routed together without changing their elevations.
 
 Depressions form a fill/spill/merge hierarchy with elevation-volume storage
 curves. Water fills a depression, spills across its saddle, and joins a shared
@@ -92,8 +95,11 @@ depths_m = engine.simulate(rainfall_mm=52.0)
 ```
 
 Terrain and surface rasters must share a projected, metre-based grid.
-Land cover uses GeoDanmark `bygning` and `vejmidte` layers; soil polygons supply
-`JB_nr`. Optional sewer polygons use existing `type1201a` status; where a sewered
+Land cover uses GeoDanmark `bygning` and `vejmidte` layers. By default it also
+requires the `dhmlinje` layer with 3D hydrological-correction lines, which are
+burned into the terrain. An empty layer is valid. Pass `burn_culverts=False`
+to skip the layer. Soil polygons supply `JB_nr`.
+Optional sewer polygons use existing `type1201a` status; where a sewered
 and an unsewered polygon overlap on a roof or street cell, the cell counts as
 sewered and a warning reports it. Bundled road widths and runoff assumptions
 provide defaults; `runoff_functions` accepts a runoff YAML override, which may

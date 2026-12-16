@@ -34,6 +34,7 @@ class Aquagraph:
         observations: "gpd.GeoDataFrame | None" = None,
         runoff_roads: "gpd.GeoDataFrame | None" = None,
         retain_raster: bool = True,
+        burn_culverts: bool = True,
     ) -> None:
         """Prepare watersheds in memory, retaining no source elevation arrays."""
         self.land_cover = Path(land_cover)
@@ -49,6 +50,7 @@ class Aquagraph:
             sewer_catchments=self.sewer_catchments,
             simulation_boundaries=simulation_boundaries,
             minimum_volume_m3=mimimum_depression_volume_m3,
+            burn_culverts=burn_culverts,
         )
         self.depression_map = prepared.depression_map
         self.transform = prepared.transform

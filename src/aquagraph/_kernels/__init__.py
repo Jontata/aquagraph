@@ -1,6 +1,6 @@
 """Numba kernels for the terrain stages; the only package that imports Numba.
 
-Kernels take and return NumPy arrays and scalars, run serially without fastmath and reproduce the
+Kernels take and return NumPy arrays and scalars, run without fastmath and reproduce the
 reference implementation bit for bit (test/test_terrain_parity.py).
 """
 
@@ -9,6 +9,7 @@ from numba import njit
 from numpy.typing import ArrayLike, NDArray
 
 kernel = njit(cache=True, nogil=True)
+parallel_kernel = njit(cache=True, nogil=True, parallel=True)
 
 
 def index_dtype(cell_count: int) -> type[np.signedinteger]:

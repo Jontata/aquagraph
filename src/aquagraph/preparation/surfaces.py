@@ -9,6 +9,7 @@ from rasterio import Affine
 from rasterio.features import rasterize
 from shapely.geometry import Polygon
 
+from .._kernels.surfaces import label_class_counts
 from ..terrain import DepressionMap, SurfaceAreas
 
 NODATA = 0
@@ -138,19 +139,14 @@ def add_surface_areas(
         raise ValueError(f"Surface classes must use codes 0 through {last_class}, 256 or 257.")
     graph = depressions.capacity_graph
     class_count = SEWERED_STREET + 1
+    leaf_counts, mismatch = label_class_counts(
+        depressions.catchment_labels.reshape(-1), surface_mapping.reshape(-1),
+        depressions.valid_mask.reshape(-1), graph.leaf_count + 1, class_count, NODATA,
+    )
+    if mismatch:
+        raise ValueError("Surface NoData must match the depression valid mask exactly.")
     counts = np.zeros((len(graph.nodes) + 1, class_count), dtype=np.int64)
-    height, width = surface_mapping.shape
-    for row in range(0, height, _TILE_SIZE):
-        for col in range(0, width, _TILE_SIZE):
-            selection = np.s_[row:row + _TILE_SIZE, col:col + _TILE_SIZE]
-            tile = surface_mapping[selection]
-            valid = depressions.valid_mask[selection]
-            if np.any(valid & (tile == NODATA)) or np.any(~valid & (tile != NODATA)):
-                raise ValueError("Surface NoData must match the depression valid mask exactly.")
-            joint = depressions.catchment_labels[selection].astype(np.int64) * class_count + tile
-            counts[:graph.leaf_count + 1] += np.bincount(
-                joint.ravel(), minlength=(graph.leaf_count + 1) * class_count,
-            ).reshape(graph.leaf_count + 1, class_count)
+    counts[:graph.leaf_count + 1] = leaf_counts
     areas = {}
     for node in graph.nodes:
         if node.children is not None:

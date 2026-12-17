@@ -1,8 +1,9 @@
 """Eight-neighbour steepest descent, plateau routing and sink labels on flat C-order grids."""
 
 import numpy as np
+from numba import prange
 
-from . import kernel
+from . import kernel, parallel_kernel
 from .grid import NEIGHBOR_COUNT, OFF_GRID, neighbor
 
 OUTSIDE = -1
@@ -32,14 +33,14 @@ def _drains_outside(index, row, col, height, width, open_boundary):
     return open_boundary.size > 0 and open_boundary[index]
 
 
-@kernel
+@parallel_kernel
 def _steepest_descent(heights, width, open_boundary, flow_to):
     """Point each valid cell at its first strictly lowest neighbour, or at itself.
 
     Cells with an equal-height neighbour stay UNRESOLVED; border and open cells drain OUTSIDE.
     """
     height = heights.size // width
-    for row in range(height):
+    for row in prange(height):
         for col in range(width):
             index = row * width + col
             level = heights[index]

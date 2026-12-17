@@ -6,6 +6,15 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from .._kernels.capacity import (
+    CURVE_ERROR_BOUND,
+    CURVE_NOT_INCREASING,
+    leaf_level_distributions,
+    merge_distributions,
+    storage_curve,
+)
+from .._kernels.grid import adjacent_label_pairs
+
 
 @dataclass(frozen=True)
 class SpillConnection:
@@ -109,84 +118,32 @@ class CapacityGraph:
         return StorageCurve(self.curve_volume_m3[start:stop], self.curve_level_m[start:stop])
 
 
-def _compress_curve(
-    volume: NDArray[np.float64], level: NDArray[np.float64],
-) -> tuple[NDArray[np.float64], NDArray[np.float64], float]:
-    # Exact inverse curves are linear between these knots, so their maximum
-    # deviation from a compressed segment occurs at an original knot.
-    keep = np.zeros(level.size, dtype=bool)
-    keep[[0, -1]] = True
-    pending = [(0, level.size - 1)]
-    while pending:
-        first, last = pending.pop()
-        if last - first < 2:
-            continue
-        predicted = level[first] + (
-            (volume[first + 1:last] - volume[first])
-            / (volume[last] - volume[first]) * (level[last] - level[first])
-        )
-        errors = np.abs(predicted - level[first + 1:last])
-        worst = int(np.argmax(errors))
-        if errors[worst] > 0.01 * (1 - 1e-10):
-            middle = first + 1 + worst
-            keep[middle] = True
-            pending.extend(((first, middle), (middle, last)))
-    compressed_volume, compressed_level = volume[keep], level[keep]
-    error = float(np.max(np.abs(np.interp(volume, compressed_volume, compressed_level) - level)))
-    if error > 0.01:
-        raise RuntimeError("Storage-curve interpolation exceeded the 1 cm error bound.")
-    return compressed_volume, compressed_level, error
-
-
 def _boundary_connections(
-    elevation: NDArray[np.float64], labels: NDArray[np.uint16] | NDArray[np.uint32],
+    elevation: NDArray[np.float32] | NDArray[np.float64],
+    labels: NDArray[np.uint16] | NDArray[np.uint32],
+    leaf_count: int,
 ) -> tuple[SpillConnection, ...]:
-    height, width = elevation.shape
-    indices = np.arange(elevation.size, dtype=np.int64).reshape(elevation.shape)
-    candidates = []
-
-    def reduce_edges(a, b, saddle, source, target):
-        order = np.lexsort((target, source, saddle, b, a))
-        a, b = a[order], b[order]
-        first = np.concatenate(([True], (a[1:] != a[:-1]) | (b[1:] != b[:-1])))
-        chosen = order[first]
-        return a[first], b[first], saddle[chosen], source[chosen], target[chosen]
-
-    for dy, dx in ((0, 1), (1, -1), (1, 0), (1, 1)):
-        source = (slice(0, height - dy), slice(max(0, -dx), min(width, width - dx)))
-        target = (slice(dy, height), slice(max(0, dx), min(width, width + dx)))
-        different = (
-            np.isfinite(elevation[source]) & np.isfinite(elevation[target])
-            & (labels[source] != labels[target])
-        )
-        a, b = labels[source][different], labels[target][different]
-        if not a.size:
-            continue
-        source_pixels, target_pixels = indices[source][different], indices[target][different]
-        saddle = np.maximum(elevation[source][different], elevation[target][different])
-        reverse = a > b
-        candidates.append(reduce_edges(
-            np.minimum(a, b), np.maximum(a, b), saddle,
-            np.where(reverse, target_pixels, source_pixels),
-            np.where(reverse, source_pixels, target_pixels),
-        ))
-    if not candidates:
-        return ()
-    a, b, saddle, source, target = reduce_edges(*(
-        np.concatenate([candidate[index] for candidate in candidates]) for index in range(5)
-    ))
-    order = np.lexsort((b, a, saddle))
+    width = elevation.shape[1]
+    crossings = adjacent_label_pairs(elevation.reshape(-1), labels.reshape(-1), width, leaf_count + 1)
     return tuple(
-        SpillConnection(
-            int(a[index]), int(b[index]), float(saddle[index]),
-            divmod(int(source[index]), width), divmod(int(target[index]), width),
-        )
-        for index in order
+        SpillConnection(low, high, saddle, divmod(low_cell, width), divmod(high_cell, width))
+        for low, high, saddle, low_cell, high_cell in zip(*(values.tolist() for values in crossings))
     )
 
 
+def _top_spill_levels(
+    parents: list[int], spill_levels: list[float], leaf_count: int,
+) -> NDArray[np.float64]:
+    """Spill level of each leaf's topmost ancestor, indexed by leaf ID; entry 0 is NaN."""
+    top_levels = [0.0] * len(parents)
+    for index in range(len(parents) - 1, -1, -1):
+        parent = parents[index]
+        top_levels[index] = spill_levels[index] if parent == 0 else top_levels[parent - 1]
+    return np.array([np.nan, *top_levels[:leaf_count]], dtype=np.float64)
+
+
 def build_capacity_graph(
-    elevation: NDArray[np.float64],
+    elevation: NDArray[np.float32] | NDArray[np.float64],
     leaf_labels: NDArray[np.uint16] | NDArray[np.uint32],
     *,
     pixel_area_m2: float,
@@ -199,7 +156,7 @@ def build_capacity_graph(
     Exterior-connected components never become storage parents.
     """
     leaf_count = int(leaf_labels.max())
-    connections = _boundary_connections(elevation, leaf_labels)
+    connections = _boundary_connections(elevation, leaf_labels, leaf_count)
     roots = list(range(leaf_count + 1))
     component_node = list(range(leaf_count + 1))
     children: list[tuple[int, int] | None] = [None] * leaf_count
@@ -250,18 +207,18 @@ def build_capacity_graph(
     if any(root(index) != 0 for index in range(1, leaf_count + 1)):
         raise RuntimeError("A capacity-graph component has no exterior outlet.")
 
-    positive = leaf_labels.ravel() > 0
-    labels = leaf_labels.ravel()[positive]
-    heights = elevation.ravel()[positive]
-    order = np.lexsort((heights, labels))
-    heights = heights[order]
-    counts = np.bincount(labels.astype(np.int64), minlength=leaf_count + 1)
-    offsets = np.cumsum(counts)
-    distributions: dict[int, tuple[NDArray[np.float64], NDArray[np.int64]]] = {}
-    for leaf in range(1, leaf_count + 1):
-        levels, frequencies = np.unique(heights[offsets[leaf - 1]:offsets[leaf]], return_counts=True)
-        distributions[leaf] = (levels, frequencies)
-        minimum_levels[leaf - 1] = float(levels[0])
+    offsets, all_levels, all_frequencies, lowest = leaf_level_distributions(
+        elevation.reshape(-1), leaf_labels.reshape(-1),
+        _top_spill_levels(parents, spill_levels, leaf_count),
+    )
+    minimum_levels[:leaf_count] = lowest[1:].tolist()
+    distributions: dict[int, tuple[NDArray[np.float64], NDArray[np.int64]]] = {
+        leaf: (
+            all_levels[offsets[leaf]:offsets[leaf + 1]],
+            all_frequencies[offsets[leaf]:offsets[leaf + 1]],
+        )
+        for leaf in range(1, leaf_count + 1)
+    }
 
     nodes = []
     curve_volumes, curve_levels = [], []
@@ -270,33 +227,26 @@ def build_capacity_graph(
         node_id = index + 1
         baseline = 0.0
         if pair is not None:
-            left_z, left_count = distributions.pop(pair[0])
-            right_z, right_count = distributions.pop(pair[1])
-            levels = np.union1d(left_z, right_z)
-            frequencies = np.zeros(levels.size, dtype=np.int64)
-            frequencies[np.searchsorted(levels, left_z)] += left_count
-            frequencies[np.searchsorted(levels, right_z)] += right_count
-            distributions[node_id] = (levels, frequencies)
+            distributions[node_id] = merge_distributions(
+                *distributions.pop(pair[0]), *distributions.pop(pair[1]),
+            )
             baseline = nodes[pair[0] - 1].capacity_m3 + nodes[pair[1] - 1].capacity_m3
         levels, frequencies = distributions[node_id]
         low, high = minimum_levels[index], spill_levels[index]
         if not np.isfinite(high) or high < low:
             raise RuntimeError("Invalid capacity-node operating range.")
-        knots = np.unique(np.concatenate(([low], levels[(levels > low) & (levels < high)], [high])))
-        count_sum = np.concatenate(([0], np.cumsum(frequencies)))
-        reference = float(levels[0])
-        elevation_sum = np.concatenate(([0.0], np.cumsum((levels - reference) * frequencies)))
-        wet = np.searchsorted(levels, knots, side="left")
-        volume = ((knots - reference) * count_sum[wet] - elevation_sum[wet]) * pixel_area_m2
-        volume += baseline - volume[0]
-        if not np.isfinite(volume).all() or np.any(np.diff(volume) <= 0):
+        status, compressed_v, compressed_h, error = storage_curve(
+            levels, frequencies, low, high, baseline, float(pixel_area_m2),
+        )
+        if status == CURVE_NOT_INCREASING:
             raise RuntimeError("Invalid storage curve: volumes must be finite and strictly increasing.")
-        compressed_v, compressed_h, error = _compress_curve(volume, knots)
+        if status == CURVE_ERROR_BOUND:
+            raise RuntimeError("Storage-curve interpolation exceeded the 1 cm error bound.")
         curve_volumes.append(compressed_v)
         curve_levels.append(compressed_h)
         curve_offsets.append(curve_offsets[-1] + compressed_v.size)
         nodes.append(CapacityNode(
-            node_id, parents[index], pair, low, high, baseline, float(volume[-1]),
+            node_id, parents[index], pair, low, high, baseline, float(compressed_v[-1]),
             spill_edges[index], spill_sources[index], spill_targets[index], error,
         ))
         if parents[index] == 0:

@@ -130,6 +130,27 @@ class DepressionHierarchyTests(unittest.TestCase):
         kept = map_volume_depressions(hierarchy, minimum_volume_m3=0.001, pixel_area_m2=1)
         self.assertAlmostEqual(kept.storage_volume_m3[1], 0.0025)
 
+    def test_float32_input_matches_the_same_values_in_float64(self) -> None:
+        rng = np.random.default_rng(11)
+        for case in range(20):
+            elevation = (rng.integers(0, 6, size=(25, 30)) * 0.37 + 10).astype(np.float32)
+            elevation[rng.random(elevation.shape) < 0.05] = np.nan
+            results = [
+                build_depression_map(grid, minimum_volume_m3=0.05, pixel_area_m2=0.16)
+                for grid in (elevation, elevation.astype(np.float64))
+            ]
+            with self.subTest(case=case):
+                single, double = results
+                for name in ("catchment_labels", "depression_labels", "depth_at_spill_m", "valid_mask"):
+                    np.testing.assert_array_equal(getattr(single, name), getattr(double, name))
+                self.assertEqual(single.watersheds, double.watersheds)
+                self.assertEqual(single.capacity_graph.nodes, double.capacity_graph.nodes)
+                self.assertEqual(single.capacity_graph.connections, double.capacity_graph.connections)
+                for name in ("curve_offsets", "curve_volume_m3", "curve_level_m", "ground_elevation_m"):
+                    np.testing.assert_array_equal(
+                        getattr(single.capacity_graph, name), getattr(double.capacity_graph, name),
+                    )
+
     def test_valid_island_without_boundary_connection_raises(self) -> None:
         with self.assertRaisesRegex(ValueError, "no path"):
             build_depression_hierarchy([[np.nan] * 3, [np.nan, 0, np.nan], [np.nan] * 3])

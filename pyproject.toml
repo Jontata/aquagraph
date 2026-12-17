@@ -7,7 +7,7 @@ name = "aquagraph"
 version = "0.1.0"
 description = "Standalone terrain-based rainfall flood model using a watershed graph"
 requires-python = ">=3.10"
-dependencies = ["numpy", "rasterio", "geopandas", "PyYAML"]
+dependencies = ["numpy", "numba>=0.61", "rasterio", "geopandas", "PyYAML"]
 
 [project.optional-dependencies]
 fetch = ["rasterio", "geopandas"]

@@ -78,7 +78,8 @@ Retained water is the volume stored in pools.
 
 ## Python API
 
-Install from this repository with `python -m pip install .`.
+Install from this repository with `python -m pip install .`. Preparation runs Numba-compiled kernels; the first
+use in a fresh environment compiles them (tens of seconds), later runs load them from the on-disk cache.
 
 ```python
 from aquagraph import Aquagraph, LandscapeInputs

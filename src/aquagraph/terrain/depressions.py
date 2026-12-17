@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from .._kernels.depressions import label_counts
 from .capacity import CapacityGraph, SurfaceAreas, build_capacity_graph
 from .hierarchy import build_depression_hierarchy, find_spill_edges, map_volume_depressions
 
@@ -74,8 +75,8 @@ def build_depression_map(
         hierarchy.elevation, catchment_labels, pixel_area_m2=pixel_area_m2,
     )
     group_count = mapping.sink_indices.size
-    depression_counts = np.bincount(mapping.depression_labels.ravel(), minlength=group_count)
-    catchment_counts = np.bincount(mapping.catchment_labels.ravel(), minlength=group_count)
+    depression_counts = label_counts(mapping.depression_labels.reshape(-1), group_count)
+    catchment_counts = label_counts(mapping.catchment_labels.reshape(-1), group_count)
     width = hierarchy.elevation.shape[1]
     catchments = mapping.catchment_labels.ravel()
     watersheds = []
@@ -93,12 +94,10 @@ def build_depression_map(
             spillover_target=divmod(target, width),
             downstream_watershed_id=int(catchments[target]),
         ))
-    with np.errstate(over="raise"):
-        stored_depth = mapping.depth_at_spill_m.astype(np.float32)
     return DepressionMap(
         catchment_labels=catchment_labels,
         depression_labels=_compact_labels(mapping.depression_labels),
-        depth_at_spill_m=stored_depth,
+        depth_at_spill_m=mapping.depth_at_spill_m,
         valid_mask=np.isfinite(hierarchy.elevation),
         watersheds=tuple(watersheds),
         pixel_area_m2=pixel_area_m2,
@@ -107,7 +106,9 @@ def build_depression_map(
     )
 
 
-def _compact_labels(labels: NDArray[np.int64]) -> NDArray[np.uint16] | NDArray[np.uint32]:
+def _compact_labels(
+    labels: NDArray[np.int32] | NDArray[np.int64],
+) -> NDArray[np.uint16] | NDArray[np.uint32]:
     maximum_id = int(labels.max())
     if maximum_id > np.iinfo(np.uint32).max or labels.min() < 0:
         raise ValueError("Watershed labels must fit in uint32.")

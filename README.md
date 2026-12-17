@@ -107,7 +107,7 @@ GeoDanmark, FVM soil and Plandata sewer data.
 Bundled runoff assumptions provide defaults; `runoff_functions` accepts a runoff YAML override, which may
 set `initial_abstraction_ratio_by_class` for per-class initial abstraction. The
 existing public parameter
-`mimimum_depression_volume_m3` controls depression simplification.
+`minimum_depression_volume_m3` controls depression simplification.
 
 For graph-only operation, also pass `observations` as a georeferenced
 GeoDataFrame and `retain_raster=False`. The result is a one-dimensional float32

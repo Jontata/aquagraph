@@ -57,7 +57,7 @@ def prepare_landscape(
     releases it after initialization, along with optional rendering grids.
     """
     if not np.isfinite(minimum_volume_m3) or minimum_volume_m3 <= 0:
-        raise ValueError("mimimum_depression_volume_m3 must be finite and positive.")
+        raise ValueError("minimum_depression_volume_m3 must be finite and positive.")
     domain_mask = None
     with rasterio.open(inputs.terrain) as terrain:
         crs = terrain.crs

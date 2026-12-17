@@ -50,19 +50,25 @@ def list_tiles(api_key: str, register: str, dataset: str, bbox) -> list[dict]:
 def download_tiles(api_key: str, tiles: list[dict], tile_dir: Path) -> None:
     tile_dir.mkdir(parents=True, exist_ok=True)
 
+    pending = []
+    for tile in tiles:
+        target = tile_dir / tile["fileName"]
+        if not target.exists() or target.stat().st_size != tile["fileSizeInBytes"]:
+            pending.append(tile)
+    print(f"Reusing {len(tiles) - len(pending)}/{len(tiles)} tiles, downloading {len(pending)}", flush=True)
+
     def download(tile: dict) -> None:
         target = tile_dir / tile["fileName"]
-        if target.exists() and target.stat().st_size == tile["fileSizeInBytes"]:
-            return
         download_file(f"{BASE_URL}/GetRasterFile", {"Id": tile["id"], "apiKey": api_key}, target,
                       tile["fileSizeInBytes"])
         print(f"  {target.name}")
 
     with ThreadPoolExecutor(WORKERS) as pool:
-        list(pool.map(download, tiles))
+        list(pool.map(download, pending))
 
 
 def merge_tiles(tile_paths: list[Path], target: Path) -> None:
+    print(f"Reading metadata for {len(tile_paths)} tiles", flush=True)
     sources = [rasterio.open(path) for path in tile_paths]
     left = min(source.bounds.left for source in sources)
     bottom = min(source.bounds.bottom for source in sources)
@@ -71,25 +77,31 @@ def merge_tiles(tile_paths: list[Path], target: Path) -> None:
     first = sources[0]
     cell_size = first.res[0]
     is_float = first.dtypes[0].startswith("float")
+    # Align JPEG blocks with the 10,000-pixel tile edges to avoid recompressing seams.
+    block_size = BLOCK_SIZE if is_float else 400
     profile = {
         "driver": "GTiff", "crs": first.crs, "dtype": first.dtypes[0], "count": first.count, "nodata": first.nodata,
         "width": round((right - left) / cell_size), "height": round((top - bottom) / cell_size),
         "transform": from_origin(left, top, cell_size, cell_size),
-        "tiled": True, "blockxsize": BLOCK_SIZE, "blockysize": BLOCK_SIZE, "BIGTIFF": "IF_SAFER",
+        "tiled": True, "blockxsize": block_size, "blockysize": block_size, "BIGTIFF": "IF_SAFER",
         **({"compress": "deflate", "predictor": 3} if is_float else {"compress": "jpeg", "jpeg_quality": 90}),
     }
     with rasterio.open(target, "w", **profile) as merged:
-        for source in sources:
+        merged.colorinterp = first.colorinterp
+        for index, source in enumerate(sources, 1):
+            print(f"Merging {index}/{len(sources)}: {Path(source.name).name}", flush=True)
             window = from_bounds(*source.bounds, merged.transform).round_offsets().round_lengths()
             merged.write(source.read(), window=window)
             source.close()
+        print("Building reduced-resolution overviews", flush=True)
         merged.build_overviews(OVERVIEW_FACTORS, Resampling.average)
     print(f"merged {len(tile_paths)} tiles")
 
 
 def assert_matches_tiles(tile_paths: list[Path], merged_path: Path) -> None:
     with rasterio.open(merged_path) as merged:
-        for path in tile_paths:
+        for index, path in enumerate(tile_paths, 1):
+            print(f"Verifying {index}/{len(tile_paths)}: {path.name}", flush=True)
             with rasterio.open(path) as tile:
                 window = from_bounds(*tile.bounds, merged.transform).round_offsets().round_lengths()
                 tile_values, merged_values = tile.read(), merged.read(window=window)

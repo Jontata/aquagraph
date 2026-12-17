@@ -59,7 +59,7 @@ class AquagraphInitializationTests(unittest.TestCase):
     def test_initialization_caches_without_output_files(self):
         before = set(self.root.iterdir())
         engine = self.engine()
-        self.assertEqual(engine.mimimum_depression_volume_m3, 1)
+        self.assertEqual(engine.minimum_depression_volume_m3, 1)
         self.assertEqual(engine.depression_map.catchment_labels.shape, (7, 7))
         self.assertEqual(engine.depression_map.depression_labels[1, 1], 0)
         self.assertEqual(engine.depression_map.depth_at_spill_m[3, 3], 4)
@@ -205,7 +205,7 @@ class AquagraphInitializationTests(unittest.TestCase):
         self.assertEqual(float(full.sum()), 12)
 
     def test_optional_volume_changes_retained_groups(self):
-        engine = self.engine(mimimum_depression_volume_m3=13)
+        engine = self.engine(minimum_depression_volume_m3=13)
         self.assertEqual(engine.depression_map.watersheds, ())
         np.testing.assert_array_equal(engine.simulate(52), 0)
         self.assertEqual(engine.last_simulation.retained_volume_m3, 0)
@@ -215,7 +215,7 @@ class AquagraphInitializationTests(unittest.TestCase):
         gpd.GeoDataFrame(
             geometry=[box(500001, 6299997.5, 500002.5, 6299999)], crs="EPSG:25832",
         ).to_crs("EPSG:4326").to_file(boundaries, driver="GeoJSON")
-        engine = self.engine(simulation_boundaries=boundaries, mimimum_depression_volume_m3=0.1)
+        engine = self.engine(simulation_boundaries=boundaries, minimum_depression_volume_m3=0.1)
         # Reprojection can expand the outward-aligned window by one pixel.
         self.assertLess(engine.depression_map.catchment_labels.size, 49)
         self.assertNotEqual(engine.transform, self.transform)
@@ -231,7 +231,7 @@ class AquagraphInitializationTests(unittest.TestCase):
         gpd.GeoDataFrame(geometry=[polygon], crs="EPSG:25832").to_file(
             boundaries, driver="GPKG",
         )
-        engine = self.engine(simulation_boundaries=boundaries, mimimum_depression_volume_m3=0.1)
+        engine = self.engine(simulation_boundaries=boundaries, minimum_depression_volume_m3=0.1)
         self.assertFalse(engine.depression_map.valid_mask[3, 2])
         self.assertEqual(engine.depression_map.watersheds, ())
         depth = engine.simulate(52)
@@ -254,8 +254,8 @@ class AquagraphInitializationTests(unittest.TestCase):
                 self.subTest(value=value),
                 patch("aquagraph.preparation.landscape.rasterio.open") as opening,
             ):
-                with self.assertRaisesRegex(ValueError, "mimimum_depression_volume_m3"):
-                    self.engine(mimimum_depression_volume_m3=value)
+                with self.assertRaisesRegex(ValueError, "minimum_depression_volume_m3"):
+                    self.engine(minimum_depression_volume_m3=value)
                 opening.assert_not_called()
 
     def test_temporary_elevation_is_released_and_raster_handles_are_closed(self):

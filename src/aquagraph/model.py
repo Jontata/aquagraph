@@ -27,14 +27,14 @@ class Aquagraph:
         *,
         simulation_boundaries: str | Path | None = None,
         runoff_functions: str | Path | None = None,
-        mimimum_depression_volume_m3: float = 1.0,
+        minimum_depression_volume_m3: float = 1.0,
         observations: "gpd.GeoDataFrame | None" = None,
         runoff_roads: "gpd.GeoDataFrame | None" = None,
         retain_raster: bool = True,
     ) -> None:
         """Prepare watersheds in memory, retaining no source elevation arrays."""
         self.runoff_functions = Path(runoff_functions) if runoff_functions is not None else None
-        self.mimimum_depression_volume_m3 = mimimum_depression_volume_m3
+        self.minimum_depression_volume_m3 = minimum_depression_volume_m3
         self._runoff_model = load_runoff_model(self.runoff_functions)
         if inputs.soil is not None:
             missing = set(inputs.soil["soil_class"]) - self._runoff_model.soil_curve_numbers.keys()
@@ -44,7 +44,7 @@ class Aquagraph:
         prepared = prepare_landscape(
             inputs,
             simulation_boundaries=simulation_boundaries,
-            minimum_volume_m3=mimimum_depression_volume_m3,
+            minimum_volume_m3=minimum_depression_volume_m3,
         )
         self.depression_map = prepared.depression_map
         self.transform = prepared.transform

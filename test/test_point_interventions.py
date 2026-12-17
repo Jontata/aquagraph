@@ -66,6 +66,15 @@ def test_point_queries_equal_raster_including_merged_pools_and_exterior():
         render_depths(query.last_simulation)
 
 
+def test_float16_observations_equal_the_float16_raster():
+    data = prepared()
+    points = frame([Point(TRANSFORM * (col + 0.5, 1.5)) for col in range(7)])
+    raster = engine(data, depth_dtype=np.float16).simulate(2000)
+    observed = engine(data, observations=points, retain_raster=False, depth_dtype=np.float16).simulate(2000)
+    assert observed.dtype == np.float16 and observed.any()
+    np.testing.assert_array_equal(observed, raster[1])
+
+
 def test_region_queries_preserve_maximum_and_exclude_all_roofs():
     data = prepared()
     data.surface_mapping[1, 5] = 256

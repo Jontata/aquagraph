@@ -16,7 +16,6 @@ import pytest
 from aquagraph.terrain import build_depression_map
 from aquagraph.terrain.capacity import build_capacity_graph
 from aquagraph.terrain.catchments import _map_downhill
-from aquagraph.terrain.depressions import _compact_labels
 from aquagraph.terrain.hierarchy import (
     build_depression_hierarchy,
     find_spill_edges,
@@ -46,7 +45,7 @@ CURRENT = SimpleNamespace(
     build_hierarchy=build_depression_hierarchy,
     map_volume=map_volume_depressions,
     spill_edges=find_spill_edges,
-    compact=_compact_labels,
+    compact=lambda labels: labels,  # the mapping's labels are already uint16/uint32
     capacity=build_capacity_graph,
     build_map=build_depression_map,
 )
@@ -115,7 +114,8 @@ def assert_same(expected, actual, where: str, *, strict: bool) -> None:
     """Equal values, failure messages included.
 
     strict also requires equal dtypes, dataclass fields and scalar types; otherwise integer arrays
-    and float grids may use a narrower dtype of the same kind.
+    and float grids may use a narrower dtype of the same kind, and a signed integer grid may be
+    stored unsigned (its values are compared as they are).
     """
     if isinstance(expected, str) or isinstance(actual, str):
         assert actual == expected, f"{where}: {actual!r} != {expected!r}"
@@ -123,10 +123,12 @@ def assert_same(expected, actual, where: str, *, strict: bool) -> None:
         assert isinstance(actual, np.ndarray) and actual.shape == expected.shape, where
         if actual.dtype != expected.dtype:
             narrower = actual.dtype.kind == expected.dtype.kind and actual.itemsize < expected.itemsize
-            assert not strict and narrower and (actual.dtype.kind == "i" or actual.ndim == 2), (
-                f"{where}: dtype {actual.dtype} != {expected.dtype}"
-            )
-            expected = expected.astype(actual.dtype)
+            unsigned = actual.dtype.kind == "u" and expected.dtype.kind == "i" and actual.ndim == 2
+            assert not strict and (
+                narrower and (actual.dtype.kind == "i" or actual.ndim == 2) or unsigned
+            ), f"{where}: dtype {actual.dtype} != {expected.dtype}"
+            if narrower:
+                expected = expected.astype(actual.dtype)
         np.testing.assert_array_equal(actual, expected, err_msg=where)
     elif is_dataclass(expected):
         if strict:

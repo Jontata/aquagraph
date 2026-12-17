@@ -231,12 +231,11 @@ def build_capacity_graph(
                 *distributions.pop(pair[0]), *distributions.pop(pair[1]),
             )
             baseline = nodes[pair[0] - 1].capacity_m3 + nodes[pair[1] - 1].capacity_m3
-        levels, frequencies = distributions[node_id]
         low, high = minimum_levels[index], spill_levels[index]
         if not np.isfinite(high) or high < low:
             raise RuntimeError("Invalid capacity-node operating range.")
         status, compressed_v, compressed_h, error = storage_curve(
-            levels, frequencies, low, high, baseline, float(pixel_area_m2),
+            *distributions[node_id], low, high, baseline, float(pixel_area_m2),
         )
         if status == CURVE_NOT_INCREASING:
             raise RuntimeError("Invalid storage curve: volumes must be finite and strictly increasing.")
@@ -251,6 +250,7 @@ def build_capacity_graph(
         ))
         if parents[index] == 0:
             distributions.pop(node_id)
+    del all_levels, all_frequencies
     with np.errstate(over="raise"):
         ground = elevation.astype(np.float32, copy=True)
     return CapacityGraph(

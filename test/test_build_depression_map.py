@@ -4,7 +4,6 @@ from unittest.mock import patch
 import numpy as np
 
 from aquagraph.terrain import build_depression_map
-from aquagraph.terrain.depressions import _compact_labels
 from aquagraph.terrain.hierarchy import (
     build_depression_hierarchy,
     find_spill_edges,
@@ -13,17 +12,15 @@ from aquagraph.terrain.hierarchy import (
 
 
 class BuildDepressionMapTests(unittest.TestCase):
-    def test_compact_labels_preserve_ids_at_uint16_boundary(self) -> None:
-        for maximum, dtype in ((65535, np.uint16), (65536, np.uint32)):
-            with self.subTest(maximum=maximum):
-                labels = np.array([[0, 1, 65535, maximum]], dtype=np.int64)
-                compact = _compact_labels(labels)
-                self.assertEqual(compact.dtype, dtype)
-                np.testing.assert_array_equal(compact, labels)
-                self.assertLess(compact.nbytes, labels.nbytes)
-        for invalid in (-1, 2**32):
-            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                _compact_labels(np.array([[0, invalid]], dtype=np.int64))
+    def test_labels_widen_to_uint32_above_65535_groups(self) -> None:
+        for pit_count, dtype in ((65535, np.uint16), (65536, np.uint32)):
+            with self.subTest(pit_count=pit_count):
+                elevation = np.ones((3, 2 * pit_count + 1))
+                elevation[1, 1::2] = 0
+                hierarchy = build_depression_hierarchy(elevation)
+                result = map_volume_depressions(hierarchy, minimum_volume_m3=1, pixel_area_m2=1)
+                self.assertEqual(result.catchment_labels.dtype, dtype)
+                np.testing.assert_array_equal(result.depression_labels[1, 1::2], np.arange(1, pit_count + 1))
 
     def test_stored_grids_are_compact_without_rounding_storage_volumes(self) -> None:
         elevation = np.ma.array(np.ones((5, 5)), mask=False)

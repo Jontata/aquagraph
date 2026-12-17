@@ -9,6 +9,7 @@ from rasterio.transform import rowcol
 from rasterio.windows import Window, transform as window_transform
 from shapely.geometry import Polygon
 
+from ._kernels.rendering import as_depth_dtype
 from .rendering import leaf_water_levels
 
 
@@ -96,11 +97,13 @@ class Observations:
             np.asarray(leaves, dtype=np.intp), np.asarray(ground, dtype=float),
         )
 
-    def depths(self, state):
+    def depths(self, state, *, depth_dtype=np.float32):
+        """Deepest observed depth per feature, rounded once to depth_dtype."""
+        depth_dtype = as_depth_dtype(depth_dtype)
         levels = leaf_water_levels(state)
         values = np.maximum(levels[self.leaf_ids] - self.ground_m, 0)
         values[self.leaf_ids == 0] = 0
-        result = np.zeros(self.count, dtype=np.float32)
+        result = np.zeros(self.count, dtype=depth_dtype)
         with np.errstate(over="raise"):
-            np.maximum.at(result, self.output_indices, values.astype(np.float32))
+            np.maximum.at(result, self.output_indices, values.astype(depth_dtype))
         return result

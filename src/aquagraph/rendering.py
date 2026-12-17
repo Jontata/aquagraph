@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
+from ._kernels.rendering import depth_grid
+
 if TYPE_CHECKING:
     from .routing import WaterAdditionResult
 
@@ -26,19 +28,11 @@ def leaf_water_levels(state: "WaterAdditionResult") -> NDArray[np.float64]:
     return levels
 
 
-def render_depths(state: "WaterAdditionResult") -> NDArray[np.float32]:
+def render_depths(
+    state: "WaterAdditionResult", *, depth_dtype: type[np.floating] = np.float32,
+) -> NDArray[np.float32] | NDArray[np.float16]:
     """Render a saved state; graph-only snapshots deliberately have no raster."""
     graph = state.capacity_graph
     if graph.ground_elevation_m is None or graph.leaf_labels is None:
         raise ValueError("Raster rendering requires retain_raster=True at initialization.")
-    levels = leaf_water_levels(state)
-    ground = graph.ground_elevation_m
-    labels = graph.leaf_labels
-    retained = labels > 0
-    depth = np.zeros(ground.shape, dtype=np.float32)
-    with np.errstate(over="raise"):
-        depth[retained] = np.maximum(
-            levels[labels[retained]] - ground[retained], 0,
-        ).astype(np.float32)
-    depth[~np.isfinite(ground)] = np.nan
-    return depth
+    return depth_grid(graph.ground_elevation_m, graph.leaf_labels, leaf_water_levels(state), depth_dtype)

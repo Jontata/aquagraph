@@ -336,6 +336,18 @@ class AquagraphInitializationTests(unittest.TestCase):
         np.testing.assert_array_equal(engine.simulate(0), 0)
         self.assertEqual(engine.last_simulation.retained_volume_m3, 0)
 
+    def test_float16_depth_dtype_applies_to_stored_and_returned_depths(self):
+        default, half = self.engine(), self.engine(depth_dtype=np.float16)
+        self.assertEqual(half.depression_map.depth_at_spill_m.dtype, np.float16)
+        depth = half.simulate(52)
+        self.assertEqual(depth.dtype, np.float16)
+        np.testing.assert_allclose(depth, default.simulate(52), rtol=1e-3)
+
+    def test_invalid_depth_dtype_is_rejected_before_preparation(self):
+        with patch("aquagraph.model.prepare_landscape", side_effect=AssertionError("Must not prepare")):
+            with self.assertRaisesRegex(ValueError, "depth_dtype"):
+                self.engine(depth_dtype=np.float64)
+
 
 if __name__ == "__main__":
     unittest.main()

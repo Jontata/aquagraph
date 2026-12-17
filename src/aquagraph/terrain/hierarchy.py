@@ -10,13 +10,16 @@ from .._kernels.grid import adjacent_label_pairs
 from .._kernels.hierarchy import (
     basin_sinks,
     build_merge_tree,
+    depression_storage,
     filter_by_volume,
     first_spill_edges,
     group_basins,
+    group_labels,
     group_spill_levels,
-    map_depressions,
+    label_depressions,
     map_pools,
 )
+from .._kernels.rendering import depth_grid
 from .catchments import _map_downhill
 
 
@@ -51,13 +54,23 @@ class VolumeDepressionMapping:
     Depths describe separate filling-to-spill states, not one rainfall event.
     """
 
-    catchment_labels: NDArray[np.int32] | NDArray[np.int64]
-    depression_labels: NDArray[np.int32] | NDArray[np.int64]
-    depth_at_spill_m: NDArray[np.float32]
+    catchment_labels: NDArray[np.uint16] | NDArray[np.uint32]
+    depression_labels: NDArray[np.uint16] | NDArray[np.uint32]
+    depth_at_spill_m: NDArray[np.float32] | NDArray[np.float16]
     spill_elevation_m: NDArray[np.float64]
     floor_elevation_m: NDArray[np.float64]
     sink_indices: NDArray[np.int32] | NDArray[np.int64]
     storage_volume_m3: NDArray[np.float64]
+
+
+@dataclass(frozen=True)
+class RetainedGroups:
+    """The groups after the volume filter: each cell's group, and vectors indexed like the mapping's."""
+
+    catchment_labels: NDArray[np.uint16] | NDArray[np.uint32]
+    sink_indices: NDArray[np.int32] | NDArray[np.int64]
+    floor_elevation_m: NDArray[np.float64]
+    spill_elevation_m: NDArray[np.float64]
 
 
 def build_depression_hierarchy(
@@ -99,6 +112,7 @@ def build_depression_hierarchy(
 
 def map_volume_depressions(
     hierarchy: DepressionHierarchy, *, minimum_volume_m3: float, pixel_area_m2: float,
+    depth_dtype: type[np.floating] = np.float32,
 ) -> VolumeDepressionMapping:
     """Retain basins storing at least x m3 at their first remaining spill.
 
@@ -106,6 +120,7 @@ def map_volume_depressions(
     counts and elevation sums per union-find component. A small-volume basin
     joins a qualified neighbor; if both are small, retain their deepest bottom.
     Never replace a qualified bottom with a deeper but disconnected small pit.
+    Depths are float64 values rounded once to depth_dtype (float32 or float16).
 
     Two shortcuts are exact in real arithmetic and could differ from re-testing
     every edge only at a float-rounding tie with the threshold: cells at or above
@@ -113,6 +128,19 @@ def map_volume_depressions(
     activated (every group there is then qualified or the outside), and a
     qualified root stays qualified.
     """
+    groups = retain_groups(
+        hierarchy, minimum_volume_m3=minimum_volume_m3, pixel_area_m2=pixel_area_m2,
+    )
+    return map_group_cells(
+        hierarchy.elevation, groups,
+        minimum_volume_m3=minimum_volume_m3, pixel_area_m2=pixel_area_m2, depth_dtype=depth_dtype,
+    )
+
+
+def retain_groups(
+    hierarchy: DepressionHierarchy, *, minimum_volume_m3: float, pixel_area_m2: float,
+) -> RetainedGroups:
+    """The volume filter of map_volume_depressions."""
     if not np.isfinite(minimum_volume_m3) or minimum_volume_m3 <= 0:
         raise ValueError("minimum_volume_m3 must be finite and positive.")
     if not np.isfinite(pixel_area_m2) or pixel_area_m2 <= 0:
@@ -123,34 +151,39 @@ def map_volume_depressions(
         hierarchy.edge_spill_m, hierarchy.basin_floor_m,
         float(minimum_volume_m3), float(pixel_area_m2),
     )
-    result, overflow = _map_basin_groups(hierarchy, parent, pixel_area_m2=pixel_area_m2)
-    if not np.all(result.storage_volume_m3[1:] >= minimum_volume_m3):
-        raise RuntimeError("Retained basin does not meet the minimum volume at its spill.")
-    if overflow:
-        raise FloatingPointError("overflow encountered in cast")
-    return result
-
-
-def _map_basin_groups(
-    hierarchy: DepressionHierarchy, parent: NDArray[np.int64], *, pixel_area_m2: float,
-) -> tuple[VolumeDepressionMapping, bool]:
-    """The mapping, and whether a depth overflowed float32."""
-    shape = hierarchy.elevation.shape
-    heights = hierarchy.elevation.reshape(-1)
     basin_group, group_sinks, group_floors = group_basins(
         parent, hierarchy.basin_sinks, hierarchy.basin_floor_m,
     )
-    catchments = basin_group[hierarchy.basin_labels]
     spill = group_spill_levels(hierarchy.edge_basins, hierarchy.edge_spill_m, basin_group, group_sinks.size)
-    pool_offsets, pool_cells = map_pools(heights, shape[1], catchments.reshape(-1), group_sinks, spill)
-    depressions, depth, storage, overflow = map_depressions(
-        heights, catchments.reshape(-1), pool_offsets, pool_cells, group_sinks, spill, float(pixel_area_m2),
+    if group_sinks.size - 1 > np.iinfo(np.uint32).max:
+        raise ValueError("Watershed labels must fit in uint32.")
+    label_dtype = np.uint16 if group_sinks.size - 1 <= np.iinfo(np.uint16).max else np.uint32
+    catchments = np.empty(hierarchy.basin_labels.shape, label_dtype)
+    group_labels(hierarchy.basin_labels.reshape(-1), basin_group, catchments.reshape(-1))
+    return RetainedGroups(catchments, group_sinks, group_floors, spill)
+
+
+def map_group_cells(
+    heights: NDArray[np.float32] | NDArray[np.float64], groups: RetainedGroups,
+    *, minimum_volume_m3: float, pixel_area_m2: float, depth_dtype: type[np.floating],
+) -> VolumeDepressionMapping:
+    """Depressions, depths and storage of the retained groups."""
+    flat_heights, catchments = heights.reshape(-1), groups.catchment_labels.reshape(-1)
+    spill = groups.spill_elevation_m
+    pool_offsets, pool_cells = map_pools(
+        flat_heights, heights.shape[1], catchments, groups.sink_indices, spill,
     )
-    mapping = VolumeDepressionMapping(
-        catchments, depressions.reshape(shape), depth.reshape(shape), spill, group_floors,
-        group_sinks, storage,
+    depressions = label_depressions(
+        flat_heights, catchments, pool_offsets, pool_cells, groups.sink_indices, spill,
+    ).reshape(heights.shape)
+    del pool_offsets, pool_cells
+    storage = depression_storage(flat_heights, depressions.reshape(-1), spill, float(pixel_area_m2))
+    if not np.all(storage[1:] >= minimum_volume_m3):
+        raise RuntimeError("Retained basin does not meet the minimum volume at its spill.")
+    return VolumeDepressionMapping(
+        groups.catchment_labels, depressions, depth_grid(heights, depressions, spill, depth_dtype),
+        spill, groups.floor_elevation_m, groups.sink_indices, storage,
     )
-    return mapping, overflow
 
 
 def find_spill_edges(
@@ -163,15 +196,22 @@ def find_spill_edges(
     source/target pair when multiple boundary edges spill at the same level.
     Index 0 is unused; pixel indices are flattened in C order.
     """
+    return find_group_spill_edges(hierarchy.elevation, mapping)
+
+
+def find_group_spill_edges(
+    heights: NDArray[np.float32] | NDArray[np.float64], mapping: VolumeDepressionMapping,
+) -> NDArray[np.int64]:
+    """find_spill_edges from the heights alone."""
     edges = np.full((mapping.sink_indices.size, 2), -1, dtype=np.int64)
-    heights = hierarchy.elevation.reshape(-1)
+    flat_heights = heights.reshape(-1)
     catchments = mapping.catchment_labels.reshape(-1)
-    width = hierarchy.elevation.shape[1]
+    width = heights.shape[1]
     pool_offsets, pool_cells = map_pools(
-        heights, width, catchments, mapping.sink_indices, mapping.spill_elevation_m,
+        flat_heights, width, catchments, mapping.sink_indices, mapping.spill_elevation_m,
     )
     missing = first_spill_edges(
-        heights, width, catchments, pool_offsets, pool_cells, mapping.spill_elevation_m, edges,
+        flat_heights, width, catchments, pool_offsets, pool_cells, mapping.spill_elevation_m, edges,
     )
     if missing:
         raise RuntimeError(f"No reachable spill edge for retained group {missing}.")

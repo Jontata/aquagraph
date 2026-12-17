@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
+from ._kernels.rendering import as_depth_dtype
 from .config import load_runoff_model
 from .inputs import LandscapeInputs
 from .preparation import prepare_landscape
@@ -31,8 +32,13 @@ class Aquagraph:
         observations: "gpd.GeoDataFrame | None" = None,
         runoff_roads: "gpd.GeoDataFrame | None" = None,
         retain_raster: bool = True,
+        depth_dtype: type[np.floating] = np.float32,
     ) -> None:
-        """Prepare watersheds in memory, retaining no source elevation arrays."""
+        """Prepare watersheds in memory, retaining no source elevation arrays.
+
+        depth_dtype, np.float32 or np.float16, is the dtype of every stored or returned depth.
+        """
+        self.depth_dtype = as_depth_dtype(depth_dtype)
         self.runoff_functions = Path(runoff_functions) if runoff_functions is not None else None
         self.minimum_depression_volume_m3 = minimum_depression_volume_m3
         self._runoff_model = load_runoff_model(self.runoff_functions)
@@ -45,6 +51,7 @@ class Aquagraph:
             inputs,
             simulation_boundaries=simulation_boundaries,
             minimum_volume_m3=minimum_depression_volume_m3,
+            depth_dtype=self.depth_dtype,
         )
         self.depression_map = prepared.depression_map
         self.transform = prepared.transform
@@ -62,7 +69,9 @@ class Aquagraph:
         self.last_captured_volume_m3 = 0.0
         self.last_generated_volume_m3 = 0.0
 
-    def simulate(self, rainfall_mm: float, *, road_capacities_m3=None) -> NDArray[np.float32]:
+    def simulate(
+        self, rainfall_mm: float, *, road_capacities_m3=None,
+    ) -> NDArray[np.float32] | NDArray[np.float16]:
         """Approximate one event's peak flood state; return depths in metres.
 
         Caller supplies rainfall depth in mm; no event or return period is sampled.
@@ -85,7 +94,10 @@ class Aquagraph:
             )
         simulation = WaterSimulation(graph)
         result = simulation.add_water(volumes)
-        depths = self.observations.depths(result) if self.observations is not None else render_depths(result)
+        if self.observations is not None:
+            depths = self.observations.depths(result, depth_dtype=self.depth_dtype)
+        else:
+            depths = render_depths(result, depth_dtype=self.depth_dtype)
         self.last_simulation = result
         self.last_captured_volume_m3 = captured
         self.last_generated_volume_m3 = generated

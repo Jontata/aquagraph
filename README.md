@@ -110,10 +110,18 @@ existing public parameter
 `minimum_depression_volume_m3` controls depression simplification.
 
 For graph-only operation, also pass `observations` as a georeferenced
-GeoDataFrame and `retain_raster=False`. The result is a one-dimensional float32
-depth vector in observation row order. For road capture, pass `runoff_roads`
+GeoDataFrame and `retain_raster=False`. The result is a one-dimensional depth
+vector in observation row order. For road capture, pass `runoff_roads`
 with polygon geometry and positive nominal `surface_area` in square metres,
 then supply `road_capacities_m3` to `simulate`.
+
+`depth_dtype` is the dtype of every depth the engine stores or returns
+(`depression_map.depth_at_spill_m`, rasters, observation vectors): `np.float32`
+(the default) or `np.float16`, which halves their memory. Each depth is
+computed in float64 and rounded once. A float16 depth keeps about three
+significant digits (1 mm steps near 1 m, 8 mm near 8 m), and 65 520 m or more
+overflows (`FloatingPointError`). Sum float16 depths with `dtype=np.float64`.
+A raster `simulate` call needs one output array of memory plus an 8 MB buffer.
 
 Initialization reads and validates inputs; later storms do not reread them.
 Invalid or uncovered observations raise errors rather than silently becoming

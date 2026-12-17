@@ -49,6 +49,7 @@ def prepare_landscape(
     *,
     simulation_boundaries: str | Path | None = None,
     minimum_volume_m3: float = 1.0,
+    depth_dtype: type[np.floating] = np.float32,
 ) -> PreparedLandscape:
     """Prepare terrain and surface areas once; return only results/metadata.
 
@@ -103,7 +104,7 @@ def prepare_landscape(
     )
     depression_map = build_depression_map(
         elevation, minimum_volume_m3=minimum_volume_m3,
-        pixel_area_m2=pixel_area_m2, open_boundary_mask=open_boundary_mask,
+        pixel_area_m2=pixel_area_m2, open_boundary_mask=open_boundary_mask, depth_dtype=depth_dtype,
     )
     del elevation, open_boundary_mask
     depression_map = add_surface_areas(depression_map, surface_mapping, soil_classes(inputs.soil))

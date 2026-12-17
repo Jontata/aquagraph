@@ -5,13 +5,16 @@ at basins, tree parents at nodes.
 """
 
 import numpy as np
+from numba import prange
 
-from . import kernel
+from . import kernel, parallel_kernel
 from .grid import NEIGHBOR_COUNT, OFF_GRID, OUTSIDE_LABEL, neighbor
 from .sort import stable_argsort
 
 NO_CELL = -1
 NO_NODE = -1
+SORT_BANDS = 8
+BAND_SAMPLE = 1024
 
 
 @kernel
@@ -144,11 +147,39 @@ def _outside_levels(node_parent, node_merge_m, basin_count):
 @kernel
 def _cells_below_outside(heights, labels, outside_level):
     """Basin cells below the level where their basin joins the outside, by height (ties in C order)."""
-    below = np.zeros(labels.size, np.bool_)
+    count = 0
     for cell in range(labels.size):
-        below[cell] = labels[cell] != OUTSIDE_LABEL and heights[cell] < outside_level[labels[cell]]
-    cells = np.flatnonzero(below)
-    return cells[stable_argsort(heights[cells])]
+        if labels[cell] != OUTSIDE_LABEL and heights[cell] < outside_level[labels[cell]]:
+            count += 1
+    cells = np.empty(count, labels.dtype)
+    count = 0
+    for cell in range(labels.size):
+        if labels[cell] != OUTSIDE_LABEL and heights[cell] < outside_level[labels[cell]]:
+            cells[count] = cell
+            count += 1
+    return _sorted_by_height(heights, cells)
+
+
+@kernel
+def _sorted_by_height(heights, cells):
+    """cells[stable_argsort(heights[cells])], sorted one height band at a time to cut the sort's scratch space.
+
+    The bands split at sampled heights, so equal heights share a band.
+    """
+    if cells.size < SORT_BANDS * BAND_SAMPLE:
+        return cells[stable_argsort(heights[cells])]
+    sample = np.sort(heights[cells[::cells.size // BAND_SAMPLE]])
+    bounds = sample[np.arange(1, SORT_BANDS) * sample.size // SORT_BANDS]
+    bands = np.empty(cells.size, np.uint8)
+    for position in range(cells.size):
+        bands[position] = np.searchsorted(bounds, heights[cells[position]], side="right")
+    ordered = np.empty_like(cells)
+    first = 0
+    for band in range(SORT_BANDS):
+        members = cells[bands == band]
+        ordered[first:first + members.size] = members[stable_argsort(heights[members])]
+        first += members.size
+    return ordered
 
 
 @kernel
@@ -172,6 +203,13 @@ def group_basins(parent, basin_sinks, floors):
             group_sinks[group] = basin_sinks[basin]
             group_floors[group] = floors[basin]
     return basin_group, group_sinks, group_floors
+
+
+@parallel_kernel
+def group_labels(basin_labels, basin_group, labels):
+    """labels[cell] = basin_group[basin_labels[cell]]; labels has a dtype holding every group."""
+    for cell in prange(basin_labels.size):
+        labels[cell] = basin_group[basin_labels[cell]]
 
 
 @kernel
@@ -225,31 +263,26 @@ def map_pools(heights, width, catchments, group_sinks, levels):
 
 
 @kernel
-def map_depressions(heights, catchments, pool_offsets, pool_cells, group_sinks, levels, pixel_area_m2):
-    """Depression labels, float32 depths, storage per group, and whether a depth overflowed float32.
-
-    Depression cells are each group's sink and its pool cells below the level; storage sums
-    float64 depth * pixel_area_m2 in C order.
-    """
+def label_depressions(heights, catchments, pool_offsets, pool_cells, group_sinks, levels):
+    """Depression labels: each group's sink and its pool cells below the level."""
     depressions = np.zeros(heights.size, catchments.dtype)
     for group in range(1, group_sinks.size):
         for cell in pool_cells[pool_offsets[group]:pool_offsets[group + 1]]:
             if heights[cell] < levels[group] or cell == group_sinks[group]:
                 depressions[cell] = group
-    depth = np.zeros(heights.size, np.float32)
-    storage = np.zeros(group_sinks.size, np.float64)
-    overflow = False
+    return depressions
+
+
+@kernel
+def depression_storage(heights, depressions, levels, pixel_area_m2):
+    """Storage per group: float64 (level - height) * pixel_area_m2 summed in C order; NaN for group 0."""
+    storage = np.zeros(levels.size)
     for cell in range(heights.size):
         group = depressions[cell]
-        if not np.isfinite(heights[cell]):
-            depth[cell] = np.nan
-        elif group != OUTSIDE_LABEL:
-            cell_depth = levels[group] - np.float64(heights[cell])
-            depth[cell] = cell_depth
-            overflow = overflow or (np.isinf(depth[cell]) and np.isfinite(cell_depth))
-            storage[group] += cell_depth * pixel_area_m2
+        if group != OUTSIDE_LABEL and np.isfinite(heights[cell]):
+            storage[group] += (levels[group] - np.float64(heights[cell])) * pixel_area_m2
     storage[OUTSIDE_LABEL] = np.nan
-    return depressions, depth, storage, overflow
+    return storage
 
 
 @kernel

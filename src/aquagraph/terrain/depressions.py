@@ -5,9 +5,10 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from .._kernels import as_heights
 from .._kernels.depressions import label_counts
 from .capacity import CapacityGraph, SurfaceAreas, build_capacity_graph
-from .hierarchy import build_depression_hierarchy, find_spill_edges, map_volume_depressions
+from .hierarchy import build_depression_hierarchy, find_group_spill_edges, map_group_cells, retain_groups
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,7 @@ class DepressionMap:
 
     catchment_labels: NDArray[np.uint16] | NDArray[np.uint32]
     depression_labels: NDArray[np.uint16] | NDArray[np.uint32]
-    depth_at_spill_m: NDArray[np.float32]
+    depth_at_spill_m: NDArray[np.float32] | NDArray[np.float16]
     valid_mask: NDArray[np.bool_]
     watersheds: tuple[Watershed, ...]
     pixel_area_m2: float
@@ -53,6 +54,7 @@ class DepressionMap:
 def build_depression_map(
     elevation: ArrayLike, *, minimum_volume_m3: float, pixel_area_m2: float,
     open_boundary_mask: NDArray[np.bool_] | None = None,
+    depth_dtype: type[np.floating] = np.float32,
 ) -> DepressionMap:
     """Analyze a 2-D elevation array in metres without file I/O or input mutation.
 
@@ -63,21 +65,28 @@ def build_depression_map(
     Retain groups whose filling-to-spill storage meets minimum_volume_m3.
     Spatial areas are represented by shared label grids, not a full mask per
     watershed. A tied spill has one deterministic representative edge.
+    depth_at_spill_m is stored as np.float32 (default) or np.float16, each
+    the float64 depth rounded once.
     This is static storage/catchment preprocessing, not a rainfall simulation.
+    The hierarchy is released before the groups' cells are mapped, which lowers
+    the peak memory.
     """
-    hierarchy = build_depression_hierarchy(elevation, open_boundary_mask=open_boundary_mask)
-    mapping = map_volume_depressions(
+    heights = np.ascontiguousarray(as_heights(elevation))
+    hierarchy = build_depression_hierarchy(heights, open_boundary_mask=open_boundary_mask)
+    groups = retain_groups(
         hierarchy, minimum_volume_m3=minimum_volume_m3, pixel_area_m2=pixel_area_m2,
     )
-    spill_edges = find_spill_edges(hierarchy, mapping)
-    catchment_labels = _compact_labels(mapping.catchment_labels)
-    capacity_graph = build_capacity_graph(
-        hierarchy.elevation, catchment_labels, pixel_area_m2=pixel_area_m2,
+    del hierarchy
+    mapping = map_group_cells(
+        heights, groups, minimum_volume_m3=minimum_volume_m3,
+        pixel_area_m2=pixel_area_m2, depth_dtype=depth_dtype,
     )
+    spill_edges = find_group_spill_edges(heights, mapping)
+    capacity_graph = build_capacity_graph(heights, mapping.catchment_labels, pixel_area_m2=pixel_area_m2)
     group_count = mapping.sink_indices.size
     depression_counts = label_counts(mapping.depression_labels.reshape(-1), group_count)
     catchment_counts = label_counts(mapping.catchment_labels.reshape(-1), group_count)
-    width = hierarchy.elevation.shape[1]
+    width = heights.shape[1]
     catchments = mapping.catchment_labels.ravel()
     watersheds = []
     for group in range(1, group_count):
@@ -95,23 +104,12 @@ def build_depression_map(
             downstream_watershed_id=int(catchments[target]),
         ))
     return DepressionMap(
-        catchment_labels=catchment_labels,
-        depression_labels=_compact_labels(mapping.depression_labels),
+        catchment_labels=mapping.catchment_labels,
+        depression_labels=mapping.depression_labels,
         depth_at_spill_m=mapping.depth_at_spill_m,
-        valid_mask=np.isfinite(hierarchy.elevation),
+        valid_mask=np.isfinite(heights),
         watersheds=tuple(watersheds),
         pixel_area_m2=pixel_area_m2,
         minimum_volume_m3=minimum_volume_m3,
         capacity_graph=capacity_graph,
     )
-
-
-def _compact_labels(
-    labels: NDArray[np.int32] | NDArray[np.int64],
-) -> NDArray[np.uint16] | NDArray[np.uint32]:
-    maximum_id = int(labels.max())
-    if maximum_id > np.iinfo(np.uint32).max or labels.min() < 0:
-        raise ValueError("Watershed labels must fit in uint32.")
-    if maximum_id <= np.iinfo(np.uint16).max:
-        return labels.astype(np.uint16)
-    return labels.astype(np.uint32)

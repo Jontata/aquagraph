@@ -1,0 +1,12 @@
+# Store text with LF in the repository and check it out with each platform's native line endings.
+* text=auto
+
+*.sh text eol=lf
+
+*.tif binary
+*.tiff binary
+*.gpkg binary
+*.png binary
+*.jpg binary
+*.npz binary
+*.pkl binary

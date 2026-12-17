@@ -10,7 +10,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = REPO_ROOT / "data"
-STOVRING_BBOX = (544000, 6297000, 558000, 6311000)
+DEFAULT_BBOX = (544000, 6297000, 558000, 6311000)
 CRS_URN = "urn:ogc:def:crs:EPSG::25832"
 TIMEOUT_SECONDS = 300
 MAX_ATTEMPTS = 6

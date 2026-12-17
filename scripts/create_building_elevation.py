@@ -75,7 +75,7 @@ def plot_elevations(paths: tuple[Path, Path, Path], output_path: Path) -> None:
     overview = []
     detail = []
     with rasterio.open(paths[0]) as source:
-        # This is the Stovring rectangle used by the existing depression comparison.
+        # The detail rectangle used by the existing depression comparison.
         from rasterio.warp import transform_bounds
         from rasterio.windows import from_bounds
 
@@ -103,7 +103,7 @@ def plot_elevations(paths: tuple[Path, Path, Path], output_path: Path) -> None:
     try:
         for row, (datasets, extent, label) in enumerate((
             (overview, overview_extent, "Full extent (sampled for display)"),
-            (detail, detail_extent, "Stovring detail (native 0.4 m grid)"),
+            (detail, detail_extent, "Detail (native 0.4 m grid)"),
         )):
             finite = [data.compressed() for data in datasets]
             finite = [values[np.isfinite(values)] for values in finite]

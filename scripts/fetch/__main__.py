@@ -1,4 +1,4 @@
-"""Fetch public input data for Støvring into data/.
+"""Fetch public input data for the default 14 × 14 km study area into data/.
 
     python scripts/fetch <source> [<source> ...] [--bbox MINX MINY MAXX MAXY] [--data-dir DIR]
     python scripts/fetch all          # every source except orthophoto
@@ -21,7 +21,7 @@ import datafordeler_geodanmark
 import datafordeler_raster
 import fvm_soil
 import plandata_sewer
-from common import DATA_DIR, STOVRING_BBOX
+from common import DATA_DIR, DEFAULT_BBOX
 
 SOURCES = {
     "orthophoto": datafordeler_raster,
@@ -35,8 +35,8 @@ OPTIONAL_SOURCES = {"orthophoto"}
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("sources", nargs="+", choices=[*SOURCES, "all"])
-parser.add_argument("--bbox", nargs=4, type=float, default=STOVRING_BBOX, metavar=("MINX", "MINY", "MAXX", "MAXY"),
-                    help="EPSG:25832, default: the 14 × 14 km Støvring area")
+parser.add_argument("--bbox", nargs=4, type=float, default=DEFAULT_BBOX, metavar=("MINX", "MINY", "MAXX", "MAXY"),
+                    help="EPSG:25832, default: the 14 × 14 km study area")
 parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
 args = parser.parse_args()
 

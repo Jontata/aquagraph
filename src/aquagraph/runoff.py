@@ -65,6 +65,29 @@ class CurveNumberRunoff:
             surface_class, self.initial_abstraction_ratio,
         )
 
+    def class_depths_mm(self, rainfall_mm: float, soil_classes: tuple[str, ...]) -> list[float]:
+        """Runoff depth of unknown, house, sewered_house, street and sewered_street, then each soil class."""
+        named = (
+            ("unknown", self.unknown_curve_number), ("house", self.house_curve_number),
+            ("sewered_house", self.sewered_house_curve_number), ("street", self.street_curve_number),
+            ("sewered_street", self.sewered_street_curve_number),
+        )
+        soil_ratio = self.initial_abstraction_ratio_for("soil")
+        return [
+            *(
+                curve_number_runoff_mm(
+                    rainfall_mm, cn, initial_abstraction_ratio=self.initial_abstraction_ratio_for(name),
+                )
+                for name, cn in named
+            ),
+            *(
+                curve_number_runoff_mm(
+                    rainfall_mm, self.soil_curve_numbers[label], initial_abstraction_ratio=soil_ratio,
+                )
+                for label in soil_classes
+            ),
+        ]
+
     def leaf_volumes_m3(self, graph: CapacityGraph, rainfall_mm: float) -> dict[int, float]:
         """Partition leaf areas before runoff; sewer effects use effective CNs."""
         rainfall = _number(rainfall_mm, "rainfall_mm")

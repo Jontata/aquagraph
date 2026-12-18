@@ -19,6 +19,7 @@ from .._kernels.hierarchy import (
     label_depressions,
     map_pools,
 )
+from .._kernels.drainage import flow_directions
 from .._kernels.rendering import depth_grid
 from .catchments import _map_downhill
 
@@ -44,6 +45,8 @@ class DepressionHierarchy:
     node_merge_m: NDArray[np.float64]
     node_spill_m: NDArray[np.float64]
     node_floor_m: NDArray[np.float64]
+    flow_directions: NDArray[np.uint8] | None = None
+    edge_cells: NDArray[np.int32] | NDArray[np.int64] | None = None
 
 
 @dataclass(frozen=True)
@@ -71,10 +74,11 @@ class RetainedGroups:
     sink_indices: NDArray[np.int32] | NDArray[np.int64]
     floor_elevation_m: NDArray[np.float64]
     spill_elevation_m: NDArray[np.float64]
+    basin_spill_cells: NDArray[np.int32] | NDArray[np.int64] | None = None
 
 
 def build_depression_hierarchy(
-    elevation: ArrayLike, *, open_boundary_mask: NDArray[np.bool_] | None = None,
+    elevation: ArrayLike, *, open_boundary_mask: NDArray[np.bool_] | None = None, keep_drainage: bool = False,
 ) -> DepressionHierarchy:
     """Flood unrounded basins through ascending saddles with an open outer edge.
 
@@ -82,19 +86,33 @@ def build_depression_hierarchy(
     sublevel-set connectivity, allowing union-find flooding at basin rather than
     individual-pixel scale. NoData is a barrier, not an invented elevation.
     Edges are ordered by (spill, lower basin, higher basin).
+    keep_drainage also keeps one-byte flow directions (1 B/cell) and each
+    edge's (low, high) crossing cells, from which retain_groups finds where
+    absorbed basins spill.
     """
     heights = np.ascontiguousarray(as_heights(elevation))
     base = _map_downhill(heights, open_boundary_mask)
-    labels = base.labels
-    sinks = basin_sinks(base.sink_indices.reshape(-1), labels.reshape(-1), int(labels.max()) + 1)
+    flow_to, sink_indices, labels = base.flow_to, base.sink_indices, base.labels
     del base
+    sinks = basin_sinks(sink_indices.reshape(-1), labels.reshape(-1), int(labels.max()) + 1)
+    del sink_indices
+    directions = None
+    if keep_drainage:
+        directions = np.empty(heights.shape, np.uint8)
+        flow_directions(flow_to.reshape(-1), heights.shape[1], directions.reshape(-1))
+    del flow_to
     flat_heights = heights.reshape(-1)
     floors = np.full(sinks.size, -np.inf)
     floors[1:] = flat_heights[sinks[1:]]
-    lows, highs, edge_spill, _, _ = adjacent_label_pairs(
+    lows, highs, edge_spill, low_cells, high_cells = adjacent_label_pairs(
         flat_heights, labels.reshape(-1), heights.shape[1], sinks.size,
     )
     edge_basins = np.column_stack((lows, highs))
+    edge_cells = None
+    if keep_drainage:
+        edge_cells = np.empty((low_cells.size, 2), index_dtype(heights.size))
+        edge_cells[:, 0], edge_cells[:, 1] = low_cells, high_cells
+    del low_cells, high_cells
 
     size = 2 * sinks.size - 1
     children = np.full((size, 2), -1, dtype=index_dtype(size))
@@ -106,7 +124,7 @@ def build_depression_hierarchy(
         raise ValueError("A valid elevation component has no path to the open outer boundary.")
     return DepressionHierarchy(
         heights, labels, sinks, floors, edge_basins, edge_spill,
-        children, node_parent, merge_m, spill_m, node_floor,
+        children, node_parent, merge_m, spill_m, node_floor, directions, edge_cells,
     )
 
 
@@ -140,16 +158,26 @@ def map_volume_depressions(
 def retain_groups(
     hierarchy: DepressionHierarchy, *, minimum_volume_m3: float, pixel_area_m2: float,
 ) -> RetainedGroups:
-    """The volume filter of map_volume_depressions."""
+    """The volume filter of map_volume_depressions.
+
+    With the hierarchy's edge cells, basin_spill_cells holds, per absorbed basin,
+    the cell across the saddle where it spills (-1 for each group's own basin).
+    """
     if not np.isfinite(minimum_volume_m3) or minimum_volume_m3 <= 0:
         raise ValueError("minimum_volume_m3 must be finite and positive.")
     if not np.isfinite(pixel_area_m2) or pixel_area_m2 <= 0:
         raise ValueError("pixel_area_m2 must be finite and positive.")
+    edge_cells = hierarchy.edge_cells
+    if edge_cells is None:
+        edge_cells = np.empty((0, 2), hierarchy.basin_sinks.dtype)
+        spill_cells = np.empty(0, hierarchy.basin_sinks.dtype)
+    else:
+        spill_cells = np.full(hierarchy.basin_sinks.size, -1, edge_cells.dtype)
     parent = filter_by_volume(
         hierarchy.elevation.reshape(-1), hierarchy.basin_labels.reshape(-1),
         hierarchy.node_parent, hierarchy.node_merge_m, hierarchy.edge_basins,
         hierarchy.edge_spill_m, hierarchy.basin_floor_m,
-        float(minimum_volume_m3), float(pixel_area_m2),
+        float(minimum_volume_m3), float(pixel_area_m2), edge_cells, spill_cells,
     )
     basin_group, group_sinks, group_floors = group_basins(
         parent, hierarchy.basin_sinks, hierarchy.basin_floor_m,
@@ -160,7 +188,10 @@ def retain_groups(
     label_dtype = np.uint16 if group_sinks.size - 1 <= np.iinfo(np.uint16).max else np.uint32
     catchments = np.empty(hierarchy.basin_labels.shape, label_dtype)
     group_labels(hierarchy.basin_labels.reshape(-1), basin_group, catchments.reshape(-1))
-    return RetainedGroups(catchments, group_sinks, group_floors, spill)
+    return RetainedGroups(
+        catchments, group_sinks, group_floors, spill,
+        spill_cells if hierarchy.edge_cells is not None else None,
+    )
 
 
 def map_group_cells(

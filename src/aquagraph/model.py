@@ -1,5 +1,6 @@
 from pathlib import Path
 from dataclasses import replace
+from functools import cached_property
 import math
 from typing import TYPE_CHECKING
 
@@ -13,7 +14,9 @@ from .preparation import prepare_landscape
 from .rendering import render_depths
 from .routing import WaterAdditionResult, WaterSimulation
 from .observations import Observations
-from .interventions import RoadCapture
+from .capture import CaptureSites
+from .evaluation import Evaluation, LayoutEvaluator
+from .preparation.surfaces import soil_classes
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -30,13 +33,15 @@ class Aquagraph:
         runoff_functions: str | Path | None = None,
         minimum_depression_volume_m3: float = 1.0,
         observations: "gpd.GeoDataFrame | None" = None,
-        runoff_roads: "gpd.GeoDataFrame | None" = None,
+        capture_sites: "gpd.GeoDataFrame | None" = None,
         retain_raster: bool = True,
         depth_dtype: type[np.floating] = np.float32,
     ) -> None:
         """Prepare watersheds in memory, retaining no source elevation arrays.
 
         depth_dtype, np.float32 or np.float16, is the dtype of every stored or returned depth.
+        capture_sites are polygons (optional nominal surface_area in m2) where capture
+        elements can sit; simulate and evaluate take their capacities in row order.
         """
         self.depth_dtype = as_depth_dtype(depth_dtype)
         self.runoff_functions = Path(runoff_functions) if runoff_functions is not None else None
@@ -52,6 +57,7 @@ class Aquagraph:
             simulation_boundaries=simulation_boundaries,
             minimum_volume_m3=minimum_depression_volume_m3,
             depth_dtype=self.depth_dtype,
+            keep_drainage=capture_sites is not None,
         )
         self.depression_map = prepared.depression_map
         self.transform = prepared.transform
@@ -59,7 +65,10 @@ class Aquagraph:
         self.source_shape = prepared.source_shape
         self.pixel_area_m2 = self.depression_map.pixel_area_m2
         self.observations = Observations.compile(observations, prepared) if observations is not None else None
-        self.road_capture = RoadCapture.compile(runoff_roads, prepared) if runoff_roads is not None else None
+        self.capture_sites = (
+            CaptureSites.compile(capture_sites, prepared, soil_classes(inputs.soil))
+            if capture_sites is not None else None
+        )
         if not retain_raster and self.observations is None:
             raise ValueError("Graph-only mode requires registered observations (which may be empty).")
         self.capacity_graph = self.depression_map.capacity_graph
@@ -70,30 +79,38 @@ class Aquagraph:
         self.last_generated_volume_m3 = 0.0
 
     def simulate(
-        self, rainfall_mm: float, *, road_capacities_m3=None,
+        self, rainfall_mm: float, *, flow_through_m3=None, footprint_m3=None,
     ) -> NDArray[np.float32] | NDArray[np.float16]:
         """Approximate one event's peak flood state; return depths in metres.
 
         Caller supplies rainfall depth in mm; no event or return period is sampled.
         Starts dry, using class/sewer-specific CNs and instantaneous fill/spill/merge.
         Raster NoData stays NaN; registered queries return a 1D depth vector.
-        No pond drainage or time stepping is modeled. Road capacities capture
-        only generated runoff on mapped street cells, before pool routing.
+        No pond drainage or time stepping is modeled. flow_through_m3 and
+        footprint_m3 are capture capacities per site (capture.CaptureSites);
+        either routes the event through the capture elements.
         last_simulation records the latest successful event's
         retained volumes and spill/exterior transfers, without caching depths.
         """
         graph = self.depression_map.capacity_graph if self.depression_map is not None else self.capacity_graph
-        volumes = self._runoff_model.leaf_volumes_m3(graph, rainfall_mm)
-        generated = math.fsum(volumes.values())
-        captured = 0.0
-        if road_capacities_m3 is not None:
-            if self.road_capture is None:
-                raise ValueError("Road capture requires runoff_roads at initialization.")
-            volumes, captured = self.road_capture.apply(
-                volumes, rainfall_mm, self._runoff_model, road_capacities_m3,
+        if flow_through_m3 is None and footprint_m3 is None:
+            volumes = self._runoff_model.leaf_volumes_m3(graph, rainfall_mm)
+            generated = math.fsum(volumes.values())
+            captured = 0.0
+            result = WaterSimulation(graph).add_water(volumes)
+        else:
+            sites = self._sites()
+            flow_through = sites.site_vector(flow_through_m3, "flow_through_m3")
+            runoff = sites.runoff(self._class_depths_m(rainfall_mm))
+            direct, entering, footprint = sites.inflows(runoff, sites.site_vector(footprint_m3, "footprint_m3"))
+            generated = runoff.generated_m3
+            simulation = WaterSimulation(
+                graph, sites.elements, flow_through[sites.element_sites] * sites.capacity_weights,
             )
-        simulation = WaterSimulation(graph)
-        result = simulation.add_water(volumes)
+            result = simulation.add_water(
+                {leaf: float(direct[leaf]) for leaf in range(1, graph.leaf_count + 1)}, entering,
+            )
+            captured = math.fsum(footprint) + result.captured_volume_m3
         if self.observations is not None:
             depths = self.observations.depths(result, depth_dtype=self.depth_dtype)
         else:
@@ -102,3 +119,31 @@ class Aquagraph:
         self.last_captured_volume_m3 = captured
         self.last_generated_volume_m3 = generated
         return depths
+
+    def evaluate(self, rainfall_mm: float, *, flow_through_m3=None, footprint_m3=None) -> Evaluation:
+        """simulate's event on the compiled replay, for evaluating many layouts (e.g. RL steps).
+
+        Returns the deepest water per observation (empty without observations) and the generated,
+        captured, retained and exterior volumes; renders no raster and records no last_simulation.
+        Pools match simulate's float for float when both get capacities or neither does (with
+        capacities, runoff is summed per site and class, which differs in the last bits). Runoff
+        is cached per rainfall depth, and the replay reuses its buffers: do not evaluate on one
+        engine from two threads at once.
+        """
+        return self._evaluator.evaluate(rainfall_mm, flow_through_m3, footprint_m3)
+
+    @cached_property
+    def _evaluator(self) -> LayoutEvaluator:
+        return LayoutEvaluator(
+            self.capacity_graph, self._runoff_model, self.observations, self.capture_sites, self.depth_dtype,
+        )
+
+    def _sites(self) -> CaptureSites:
+        if self.capture_sites is None:
+            raise ValueError("Capture capacities require capture_sites at initialization.")
+        return self.capture_sites
+
+    def _class_depths_m(self, rainfall_mm: float) -> NDArray[np.float64]:
+        """Runoff depth per capture-site class (capture.CLASS_CODES, then soil classes)."""
+        depths = self._runoff_model.class_depths_mm(rainfall_mm, self._sites().soil_classes)
+        return np.array(depths) / 1000

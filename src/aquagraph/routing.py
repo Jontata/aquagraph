@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from .rendering import render_depths
 from .terrain.capacity import CapacityGraph
@@ -29,7 +29,11 @@ class NodeWaterState:
 
 @dataclass(frozen=True)
 class WaterAdditionResult:
-    """Event/batch accounting; retained_volume_m3 is stored pool water."""
+    """Event/batch accounting; retained_volume_m3 is stored pool water.
+
+    captured_volume_m3 is what capture elements took in this batch:
+    added = captured + retained change + exterior outflow.
+    """
 
     capacity_graph: CapacityGraph
     nodes: tuple[NodeWaterState, ...]
@@ -38,6 +42,24 @@ class WaterAdditionResult:
     exterior_outflow_m3: float
     cumulative_added_volume_m3: float
     cumulative_exterior_outflow_m3: float
+    captured_volume_m3: float = 0.0
+    cumulative_captured_volume_m3: float = 0.0
+
+
+@dataclass(frozen=True)
+class CaptureElements:
+    """Capture elements on the graph's leaves, ordered by leaf ID.
+
+    An element keeps the lesser of the water reaching it and its remaining
+    capacity and passes the rest to its destination: another element of the
+    same leaf, or the leaf's pool (-1). Destinations never form a cycle.
+    spill_entries[node_id] is the first element that node's spill passes in
+    its target leaf (-1: none, and for entry 0).
+    """
+
+    leaf_ids: NDArray[np.int64]
+    destinations: NDArray[np.int64]
+    spill_entries: NDArray[np.int64]
 
 
 class WaterSimulation:
@@ -46,15 +68,31 @@ class WaterSimulation:
     No rainfall, infiltration, travel times or discharge rates are modeled.
     All pools start empty. Spill routing is instantaneous; exterior loss is
     permanent. Positive batches are processed in ascending leaf-ID order.
+
+    With capture elements, element_capacities_m3 gives each element's event
+    capacity; elements start empty and keep what they capture.
     """
 
-    def __init__(self, capacity_graph: CapacityGraph) -> None:
+    def __init__(
+        self, capacity_graph: CapacityGraph, capture: CaptureElements | None = None,
+        element_capacities_m3: ArrayLike | None = None,
+    ) -> None:
         self.capacity_graph = capacity_graph
         self._incremental_volume = np.zeros(len(capacity_graph.nodes), dtype=np.float64)
         self._active = np.zeros(len(capacity_graph.nodes), dtype=bool)
         self._active[:capacity_graph.leaf_count] = True
         self._added_volume = 0.0
         self._exterior_outflow = 0.0
+        self.capture = capture
+        self._element_capacity = _element_vector(capture, element_capacities_m3, "capacities")
+        self._element_remaining = self._element_capacity.copy()
+        self._captured_volume = 0.0
+        self._batch_captured = 0.0
+
+    @property
+    def element_captured_m3(self) -> NDArray[np.float64]:
+        """Volume each capture element holds."""
+        return self._element_capacity - self._element_remaining
 
     def _active_pool(self, leaf_id: int) -> int:
         node_id = leaf_id
@@ -86,14 +124,31 @@ class WaterSimulation:
             self._active[parent.node_id - 1] = True
             node_id = parent.node_id
 
-    def add_water(self, volumes_m3: Mapping[int, float]) -> WaterAdditionResult:
+    def _pass_elements(self, element: int, amount: float) -> float:
+        """Water an element chain leaves for the pool after each element keeps what fits."""
+        while element >= 0 and amount > 0:
+            taken = min(amount, self._element_remaining[element])
+            self._element_remaining[element] -= taken
+            self._batch_captured += taken
+            amount -= taken
+            element = int(self.capture.destinations[element])
+        return amount
+
+    def add_water(
+        self, volumes_m3: Mapping[int, float], element_volumes_m3: ArrayLike | None = None,
+    ) -> WaterAdditionResult:
         """Return the capacity graph and a snapshot after routing this batch.
 
         Inputs must be finite nonnegative m3 keyed by existing leaf IDs.
         Invalid batches are rejected before modifying state. Existing state
         persists between calls; creating another WaterSimulation starts dry.
-        Each leaf's input goes directly to its active pool.
+        Each leaf's input goes directly to its active pool. element_volumes_m3,
+        one per capture element, enters at that element: per leaf, its
+        elements pass their water on in element order, then the leaf's direct
+        input plus what reached its pool fills, merges and spills. A spill
+        passes the elements on its path in the target leaf before its pool.
         """
+        entering = _element_vector(self.capture, element_volumes_m3, "volumes")
         additions = []
         for leaf_id, volume in volumes_m3.items():
             if (
@@ -106,12 +161,23 @@ class WaterSimulation:
             if not np.isfinite(value) or value < 0:
                 raise ValueError("Added water volumes must be finite and nonnegative.")
             additions.append((int(leaf_id), value))
-        total_added = math.fsum(value for _, value in additions)
+        total_added = math.fsum((*(value for _, value in additions), *entering))
         if not math.isfinite(total_added + self._added_volume):
             raise ValueError("Cumulative added water volume must remain finite.")
         spillover = np.zeros(len(self.capacity_graph.nodes), dtype=np.float64)
         exterior = 0.0
-        for leaf_id, amount in sorted(additions):
+        self._batch_captured = 0.0
+        direct = dict(additions)
+        leaves = set(direct)
+        if entering.size:
+            leaves.update(int(leaf) for leaf in self.capture.leaf_ids[entering > 0])
+        for leaf_id in sorted(leaves):
+            amount = direct.get(leaf_id, 0.0)
+            if entering.size:
+                first, last = np.searchsorted(self.capture.leaf_ids, [leaf_id, leaf_id + 1])
+                for element in range(first, last):
+                    if entering[element] > 0:
+                        amount += self._pass_elements(element, float(entering[element]))
             while amount > 0:
                 node_id = self._active_pool(leaf_id)
                 node = self.capacity_graph.node(node_id)
@@ -134,17 +200,20 @@ class WaterSimulation:
                     break
                 if self._active_pool(target) == node_id:
                     raise RuntimeError("A pool's spill must lead to another active pool.")
+                if self.capture is not None:
+                    amount = self._pass_elements(int(self.capture.spill_entries[node_id]), amount)
                 leaf_id = target
         self._added_volume += total_added
         self._exterior_outflow += exterior
-        return self._snapshot(spillover, total_added, exterior)
+        self._captured_volume += self._batch_captured
+        return self._snapshot(spillover, total_added, exterior, self._batch_captured)
 
     def snapshot(self) -> WaterAdditionResult:
         """Current state without adding water; per-call transfers are zero."""
-        return self._snapshot(np.zeros(len(self.capacity_graph.nodes)), 0.0, 0.0)
+        return self._snapshot(np.zeros(len(self.capacity_graph.nodes)), 0.0, 0.0, 0.0)
 
     def _snapshot(
-        self, spillover: NDArray[np.float64], added: float, exterior: float,
+        self, spillover: NDArray[np.float64], added: float, exterior: float, captured: float,
     ) -> WaterAdditionResult:
         volumes = self._incremental_volume.copy()
         states = []
@@ -170,14 +239,23 @@ class WaterSimulation:
             ))
         retained = math.fsum(self._incremental_volume)
         if not math.isclose(
-            retained + self._exterior_outflow, self._added_volume, rel_tol=1e-10, abs_tol=1e-9,
+            retained + self._exterior_outflow + self._captured_volume, self._added_volume,
+            rel_tol=1e-10, abs_tol=1e-9,
         ):
             raise RuntimeError("Water-volume accounting failed to conserve mass.")
         return WaterAdditionResult(
             self.capacity_graph, tuple(states), added, retained, exterior,
-            self._added_volume, self._exterior_outflow,
+            self._added_volume, self._exterior_outflow, captured, self._captured_volume,
         )
 
     def render_depths(self) -> NDArray[np.float32]:
         """Render the current state; use rendering.render_depths for a saved result."""
         return render_depths(self.snapshot())
+
+
+def _element_vector(capture: CaptureElements | None, values: ArrayLike | None, name: str) -> NDArray[np.float64]:
+    count = 0 if capture is None else capture.leaf_ids.size
+    vector = np.zeros(count) if values is None else np.array(values, dtype=np.float64)
+    if vector.shape != (count,) or not np.isfinite(vector).all() or (vector < 0).any():
+        raise ValueError(f"Element {name} must be finite and nonnegative, one per capture element.")
+    return vector

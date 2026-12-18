@@ -37,15 +37,17 @@ reaches `--district-ha`. An intervention's effect therefore stays mostly inside 
 picks one intervention type, or none, for each district, and that type is (re)built on all of the district's roads.
 The random agent builds in 2 % of the districts per year.
 
-Each type has a capacity, a cost, a yearly upkeep and a lifetime, and its capacity decays linearly to zero over the
-lifetime.
+Each type has a capacity, a cost, a yearly upkeep, a lifetime and an intake, and its capacity decays linearly to zero
+over the lifetime. Every road surface is an Aquagraph capture site. Flow-through types keep the water crossing the road
+up to their capacity: rain on it, runoff from upstream and spill from full pools upstream. Footprint types keep only
+the runoff generated on the road's own cells, up to a storage depth of capacity over area.
 
-| Type                 | Unit             | Capacity | Cost        | Upkeep per year | Lifetime |
-| -------------------- | ---------------- | -------- | ----------- | --------------- | -------- |
-| Bioretention planter | per 30 m of road | 2 m³     | 14 312 DKK  | 24 DKK          | 40 years |
-| Soakaway             | per road         | 5.4 m³   | 7 273 DKK   | 1.94 DKK        | 30 years |
-| Storage tank         | per road         | 15 m³    | 104 896 DKK | 5.4 DKK         | 50 years |
-| Permeable pavement   | per m²           | 0.105 m³ | 996 DKK     | 0.64 DKK        | 40 years |
+| Type                 | Unit             | Capacity | Cost        | Upkeep per year | Lifetime | Intake       |
+| -------------------- | ---------------- | -------- | ----------- | --------------- | -------- | ------------ |
+| Bioretention planter | per 30 m of road | 2 m³     | 14 312 DKK  | 24 DKK          | 40 years | flow-through |
+| Soakaway             | per road         | 5.4 m³   | 7 273 DKK   | 1.94 DKK        | 30 years | flow-through |
+| Storage tank         | per road         | 15 m³    | 104 896 DKK | 5.4 DKK         | 50 years | flow-through |
+| Permeable pavement   | per m²           | 0.105 m³ | 996 DKK     | 0.64 DKK        | 40 years | footprint    |
 
 One storm falls each year. Its return period, between 1 and 100 years, is drawn with probability proportional to
 1/RP. The rainfall depth then comes from a Gumbel distribution for that return period and the year's climate period
@@ -64,26 +66,31 @@ total, median and 95th percentile.
 | Section          | What it times                                                     |
 | ---------------- | ----------------------------------------------------------------- |
 | `load_inputs`    | Reading the layers, building road surfaces and observation points |
-| `prepare_engine` | Preparing Aquagraph and registering sites and observations        |
+| `prepare_engine` | Preparing Aquagraph and compiling the capture sites and observations |
 | `districts`      | Mapping roads to watersheds and grouping districts                |
 | `episode`        | One episode                                                       |
 | `step`           | One year: building, the storm, scoring                            |
-| `evaluate`       | The Aquagraph call within a step                                  |
+| `evaluate`       | The Aquagraph call within a step (`Aquagraph.evaluate`)           |
 
-Timings measured on 18 December 2026 with today's API:
+Timings measured on 18 December 2026, with capture sites and `Aquagraph.evaluate`, and before with road capture
+and `Aquagraph.simulate`:
 
-| Area                   | Roads | Points | Districts | `prepare_engine` | `evaluate` median | 95th percentile |
-| ---------------------- | ----- | ------ | --------- | ---------------- | ----------------- | --------------- |
-| 2 × 2 km fixture       | 1 306 | 8 512  | 32        | 10 s             | 70 ms             | 82 ms           |
-| 14 × 14 km, 6 km focus | 4 222 | 33 043 | 153       | 468 s            | 2.7 s             | 4.6 s           |
+| Area                   | Roads | Points | Districts | API               | `prepare_engine` | `evaluate` median | 95th percentile |
+| ---------------------- | ----- | ------ | --------- | ----------------- | ---------------- | ----------------- | --------------- |
+| 2 × 2 km fixture       | 1 306 | 8 512  | 32        | capture sites     | 11 s             | 1.0 ms            | 1.8 ms          |
+| 2 × 2 km fixture       | 1 306 | 8 512  | 32        | before            | 10 s             | 70 ms             | 82 ms           |
+| 14 × 14 km, 6 km focus | 4 222 | 33 043 | 153       | capture sites     | 546 s            | 29 ms             | 75 ms           |
+| 14 × 14 km, 6 km focus | 4 222 | 33 043 | 153       | before            | 468 s            | 2.7 s             | 4.6 s           |
 
-A profile splits `evaluate` about evenly between runoff generation and the replay of the water through the graph.
+`evaluate` replays the storm on the compiled graph; its time grows with the rainfall depth, because more pools fill
+and spill. Runoff is cached per rainfall depth, so a depth's first storm costs a little more. On 14 × 14 km the run
+peaks at 24.0 GB.
 
 ## Changing it
 
 | File               | Change it to                                                |
 | ------------------ | ----------------------------------------------------------- |
-| `flood_model.py`   | Switch to a new intervention API (the only Aquagraph calls) |
+| `flood_model.py`   | Change how Aquagraph is called (the only Aquagraph calls)   |
 | `environment.py`   | Change the reward, the observation or what an action does  |
 | `districts.py`     | Change the action units                                     |
 | `interventions.py` | Change intervention types and their parameters              |
@@ -91,15 +98,20 @@ A profile splits `evaluate` about evenly between runoff generation and the repla
 | `landscape.py`     | Change the sites, the observation points or the focus area  |
 | `timing.py`        | Time a new section (`with timings("name"):`)                |
 
-`flood_model.py` states what the environment needs from Aquagraph. Each intervention type is registered once on
-each road surface. Each step then passes one rainfall depth and a capacity per (type, road) site, and gets back the
-depth per observation point and the captured volume.
+`flood_model.py` states what the environment needs from Aquagraph. Each road surface is registered once as a
+capture site. Each step then sums the capacity per (type, road) by intake, passes one rainfall depth with a
+flow-through and a footprint capacity per road to `Aquagraph.evaluate`, and gets back the depth per observation point
+and the captured volume.
 
 ## Limitations
 
-- Today's API only has `RoadCapture`, which takes one capacity per road and captures only runoff generated on that
-  road's own street cells. The types' capacities are summed per road, and no intervention takes water flowing in
-  from upstream.
+- A road's capacity in each watershed it crosses is one lumped store where the most water crosses the road; a long
+  road's planters capture as if they all sat at that point. Types with the same intake on one road add up.
+- Tanks take the water crossing their road, as the original environment assumed; tanks fed by connected roofs are
+  not modelled.
+- When two neighbouring pools both fill and merge, the one with the lower watershed ID spills into the other first,
+  so the planters on that path, not on the reverse one, see the water. The model has no time to say which fills
+  first.
 - The reward is a placeholder. Every road counts the same, and there is no traffic model or damage curve.
 - There is one road network with every type allowed on every road, one permeable-pavement variant and a fixed
   climate scenario.

@@ -51,6 +51,20 @@ class DepressionMap:
     capacity_graph: CapacityGraph
 
 
+@dataclass(frozen=True)
+class Drainage:
+    """Where water goes from every cell, kept only until capture sites are compiled.
+
+    flow_directions holds each cell's code (_kernels.drainage); basin_sinks is each basin's
+    sink cell in ascending order (entry 0 is -1, the outside); basin_spill_cells is the cell
+    an absorbed basin spills to, -1 for each watershed's own lowest basin.
+    """
+
+    flow_directions: NDArray[np.uint8]
+    basin_sinks: NDArray[np.int32] | NDArray[np.int64]
+    basin_spill_cells: NDArray[np.int32] | NDArray[np.int64]
+
+
 def build_depression_map(
     elevation: ArrayLike, *, minimum_volume_m3: float, pixel_area_m2: float,
     open_boundary_mask: NDArray[np.bool_] | None = None,
@@ -71,11 +85,28 @@ def build_depression_map(
     The hierarchy is released before the groups' cells are mapped, which lowers
     the peak memory.
     """
+    return build_depression_map_and_drainage(
+        elevation, minimum_volume_m3=minimum_volume_m3, pixel_area_m2=pixel_area_m2,
+        open_boundary_mask=open_boundary_mask, depth_dtype=depth_dtype, keep_drainage=False,
+    )[0]
+
+
+def build_depression_map_and_drainage(
+    elevation: ArrayLike, *, minimum_volume_m3: float, pixel_area_m2: float,
+    open_boundary_mask: NDArray[np.bool_] | None = None,
+    depth_dtype: type[np.floating] = np.float32, keep_drainage: bool = True,
+) -> tuple[DepressionMap, Drainage | None]:
+    """build_depression_map, plus the Drainage when keep_drainage (1 B/cell and 2 indices per basin more)."""
     heights = np.ascontiguousarray(as_heights(elevation))
-    hierarchy = build_depression_hierarchy(heights, open_boundary_mask=open_boundary_mask)
+    hierarchy = build_depression_hierarchy(
+        heights, open_boundary_mask=open_boundary_mask, keep_drainage=keep_drainage,
+    )
     groups = retain_groups(
         hierarchy, minimum_volume_m3=minimum_volume_m3, pixel_area_m2=pixel_area_m2,
     )
+    drainage = None
+    if keep_drainage:
+        drainage = Drainage(hierarchy.flow_directions, hierarchy.basin_sinks, groups.basin_spill_cells)
     del hierarchy
     mapping = map_group_cells(
         heights, groups, minimum_volume_m3=minimum_volume_m3,
@@ -112,4 +143,4 @@ def build_depression_map(
         pixel_area_m2=pixel_area_m2,
         minimum_volume_m3=minimum_volume_m3,
         capacity_graph=capacity_graph,
-    )
+    ), drainage

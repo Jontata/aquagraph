@@ -4,7 +4,8 @@ orthophoto: 10 cm aerial photo (GeoDanmark Ortofoto, spring) with red, green, bl
 terrain:    0.4 m ground heights in metres, without buildings and vegetation (DHM Terræn).
 surface:    0.4 m heights in metres of the top surface, including buildings and vegetation (DHM Overflade).
 
-Tiles are deleted once the merged file matches them. Delete the merged file to fetch a source again.
+The merged file covers exactly the bbox, which must lie on the tiles' cell grid. Tiles are deleted once the merged
+file matches them where they overlap. Delete the merged file to fetch a source again.
 """
 
 import shutil
@@ -15,7 +16,7 @@ import numpy as np
 import rasterio
 from rasterio.enums import Resampling
 from rasterio.transform import from_origin
-from rasterio.windows import from_bounds
+from rasterio.windows import Window, from_bounds
 
 from common import datafordeler_api_key, download_file, get_json
 
@@ -67,31 +68,55 @@ def download_tiles(api_key: str, tiles: list[dict], tile_dir: Path) -> None:
         list(pool.map(download, pending))
 
 
-def merge_tiles(tile_paths: list[Path], target: Path) -> None:
+def intersection(first, second):
+    return (max(first[0], second[0]), max(first[1], second[1]), min(first[2], second[2]), min(first[3], second[3]))
+
+
+def window_of(bounds, transform) -> Window:
+    return from_bounds(*bounds, transform).round_offsets().round_lengths()
+
+
+def clipped_bounds(sources, bbox, cell_size: float):
+    """The tiles' union clipped to bbox, checked to lie on the tiles' cell grid."""
+    union = (min(source.bounds.left for source in sources), min(source.bounds.bottom for source in sources),
+             max(source.bounds.right for source in sources), max(source.bounds.top for source in sources))
+    bounds = intersection(union, bbox)
+    offsets = (np.array(bounds) - np.tile(union[:2], 2)) / cell_size
+    if not np.allclose(offsets, offsets.round()):
+        raise ValueError(f"bbox {bbox} is not on the tiles' {cell_size} m cell grid")
+    return bounds
+
+
+def merge_tiles(tile_paths: list[Path], target: Path, bbox) -> None:
+    """Writes whole rows of blocks at once, so each JPEG block is compressed once from the tiles' pixels."""
     print(f"Reading metadata for {len(tile_paths)} tiles", flush=True)
     sources = [rasterio.open(path) for path in tile_paths]
-    left = min(source.bounds.left for source in sources)
-    bottom = min(source.bounds.bottom for source in sources)
-    right = max(source.bounds.right for source in sources)
-    top = max(source.bounds.top for source in sources)
     first = sources[0]
     cell_size = first.res[0]
+    left, bottom, right, top = clipped_bounds(sources, bbox, cell_size)
     is_float = first.dtypes[0].startswith("float")
-    # Align JPEG blocks with the 10,000-pixel tile edges to avoid recompressing seams.
-    block_size = BLOCK_SIZE if is_float else 400
+    width, height = round((right - left) / cell_size), round((top - bottom) / cell_size)
     profile = {
         "driver": "GTiff", "crs": first.crs, "dtype": first.dtypes[0], "count": first.count, "nodata": first.nodata,
-        "width": round((right - left) / cell_size), "height": round((top - bottom) / cell_size),
-        "transform": from_origin(left, top, cell_size, cell_size),
-        "tiled": True, "blockxsize": block_size, "blockysize": block_size, "BIGTIFF": "IF_SAFER",
+        "width": width, "height": height, "transform": from_origin(left, top, cell_size, cell_size),
+        "tiled": True, "blockxsize": BLOCK_SIZE, "blockysize": BLOCK_SIZE, "BIGTIFF": "IF_SAFER",
         **({"compress": "deflate", "predictor": 3} if is_float else {"compress": "jpeg", "jpeg_quality": 90}),
     }
     with rasterio.open(target, "w", **profile) as merged:
         merged.colorinterp = first.colorinterp
-        for index, source in enumerate(sources, 1):
-            print(f"Merging {index}/{len(sources)}: {Path(source.name).name}", flush=True)
-            window = from_bounds(*source.bounds, merged.transform).round_offsets().round_lengths()
-            merged.write(source.read(), window=window)
+        for row in range(0, height, BLOCK_SIZE):
+            print(f"Merging rows {row}/{height}", flush=True)
+            strip = Window(0, row, width, min(BLOCK_SIZE, height - row))
+            strip_bounds = rasterio.windows.bounds(strip, merged.transform)
+            values = np.full((first.count, strip.height, width), first.nodata or 0, first.dtypes[0])
+            for source in sources:
+                overlap = intersection(source.bounds, strip_bounds)
+                if overlap[0] >= overlap[2] or overlap[1] >= overlap[3]:
+                    continue
+                rows, cols = window_of(overlap, merged.window_transform(strip)).toslices()
+                values[:, rows, cols] = source.read(window=window_of(overlap, source.transform))
+            merged.write(values, window=strip)
+        for source in sources:
             source.close()
         print("Building reduced-resolution overviews", flush=True)
         merged.build_overviews(OVERVIEW_FACTORS, Resampling.average)
@@ -103,8 +128,9 @@ def assert_matches_tiles(tile_paths: list[Path], merged_path: Path) -> None:
         for index, path in enumerate(tile_paths, 1):
             print(f"Verifying {index}/{len(tile_paths)}: {path.name}", flush=True)
             with rasterio.open(path) as tile:
-                window = from_bounds(*tile.bounds, merged.transform).round_offsets().round_lengths()
-                tile_values, merged_values = tile.read(), merged.read(window=window)
+                overlap = intersection(tile.bounds, merged.bounds)
+                tile_values = tile.read(window=window_of(overlap, tile.transform))
+                merged_values = merged.read(window=window_of(overlap, merged.transform))
             if tile_values.dtype.kind == "f":
                 is_match = np.array_equal(tile_values, merged_values)
             else:
@@ -127,7 +153,7 @@ def fetch(source: str, bbox, data_dir: Path) -> None:
     download_tiles(api_key, tiles, tile_dir)
     tile_paths = [tile_dir / tile["fileName"] for tile in tiles]
     partial = merged.with_name(merged.name + ".part")
-    merge_tiles(tile_paths, partial)
+    merge_tiles(tile_paths, partial, bbox)
     assert_matches_tiles(tile_paths, partial)
     partial.replace(merged)
     shutil.rmtree(tile_dir)

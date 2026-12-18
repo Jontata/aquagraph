@@ -7,7 +7,7 @@ import geopandas as gpd
 import numpy as np
 import rasterio
 import shapely
-from shapely.geometry import box
+from shapely.geometry import Point, box
 
 from aquagraph import LandscapeInputs
 
@@ -18,6 +18,7 @@ from preprocess.plandata_sewer import read_sewered  # noqa: E402
 
 DATA = Path(__file__).resolve().parents[2] / "data"
 OBSERVATION_SPACING_M = 10
+TOWN_CENTRE = (550960, 6304250)  # EPSG:25832, the middle of the town's traffic zones
 
 
 def load_inputs(dem):
@@ -34,9 +35,9 @@ def load_inputs(dem):
     return inputs, centrelines, box(*bounds).buffer(-pixel_m)
 
 
-def focus_roads(centrelines, grid, side_km):
-    """Centrelines whose middle lies in the centred square of side_km, clipped to the grid, with their surfaces."""
-    focus = grid.centroid.buffer(side_km * 500, cap_style="square")
+def focus_roads(centrelines, grid, side_km, centre=TOWN_CENTRE):
+    """Centrelines whose middle lies in the square of side_km around centre, clipped to the grid, with their surfaces."""
+    focus = Point(centre).buffer(side_km * 500, cap_style="square")
     centrelines = centrelines.loc[centrelines.representative_point().within(focus)]
     surfaces = centrelines.buffer(centrelines.width_m / 2, cap_style="flat").intersection(grid)
     roads = gpd.GeoDataFrame(

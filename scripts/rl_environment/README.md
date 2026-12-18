@@ -15,21 +15,22 @@ uv run --no-project --with-editable . --with pyogrio python scripts/rl_environme
 uv run --no-project --with-editable . --with pyogrio python scripts/rl_environment DEM --steps 5 --profile
 ```
 
-| Option          | Default | Meaning                                                              |
-| --------------- | ------- | -------------------------------------------------------------------- |
-| `--episodes`    | 1       | Episodes to run                                                      |
-| `--steps`       | 77      | Years per episode                                                    |
-| `--district-ha` | 20      | Smallest catchment of a district                                     |
-| `--focus-km`    | 6       | Side of the centred square whose roads are sites and observations    |
-| `--seed`        | 0       | Seeds the storms and the agent                                       |
-| `--profile`     | off     | Also print the 25 functions with the most cumulative time            |
+| Option           | Default        | Meaning                                                                 |
+| ---------------- | -------------- | ----------------------------------------------------------------------- |
+| `--episodes`     | 1              | Episodes to run                                                         |
+| `--steps`        | 77             | Years per episode                                                       |
+| `--district-ha`  | 20             | Smallest catchment of a district                                        |
+| `--focus-km`     | 6.5            | Side of the square whose roads are sites and observations               |
+| `--focus-centre` | 550960 6304250 | EPSG:25832 centre of that square: the middle of the town's zones        |
+| `--seed`         | 0              | Seeds the storms and the agent                                          |
+| `--profile`      | off            | Also print the 25 functions with the most cumulative time               |
 
 Profiling slows every call several-fold, so compare timings from runs without `--profile`.
 
 ## What it simulates
 
-Aquagraph routes water over the whole DEM, but interventions and observations are limited to the roads in a centred
-focus square that covers the town. Every GeoDanmark road surface in that square can hold every intervention type.
+Aquagraph routes water over the whole DEM, but interventions and observations are limited to the roads in a focus
+square that covers the town. Every GeoDanmark road surface in that square can hold every intervention type.
 
 The agent acts on districts. A district is a group of watersheds that drain together: watersheds are gathered
 downstream, first into the pool they merge with and then to where full pools spill, until the group's catchment

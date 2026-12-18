@@ -68,9 +68,13 @@ def build_merge_tree(edge_basins, edge_spill, children, node_parent, merge_m, sp
 @kernel
 def filter_by_volume(
     heights, labels, node_parent, node_merge_m, edge_basins, edge_spill, floors,
-    minimum_volume_m3, pixel_area_m2,
+    minimum_volume_m3, pixel_area_m2, edge_cells, spill_cells,
 ):
-    """Union-find parents of the basins after the volume filter of map_volume_depressions."""
+    """Union-find parents of the basins after the volume filter of map_volume_depressions.
+
+    Unless spill_cells is empty, spill_cells[root] becomes, for each component root absorbed into another,
+    the cell across the absorbing edge (from edge_cells, the edges' low and high cells).
+    """
     basin_count = floors.size
     reference = _lowest_finite(heights)
     cells = _cells_below_outside(heights, labels, _outside_levels(node_parent, node_merge_m, basin_count))
@@ -100,6 +104,8 @@ def filter_by_volume(
             continue
         survivor, absorbed = _survivor(ra, rb, qualified, floors)
         parent[absorbed] = survivor
+        if spill_cells.size:
+            spill_cells[absorbed] = edge_cells[edge, 1] if absorbed == ra else edge_cells[edge, 0]
         if not qualified[survivor]:
             wet_count[survivor] += wet_count[absorbed]
             elevation_sum[survivor] += elevation_sum[absorbed]

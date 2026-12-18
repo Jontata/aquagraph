@@ -165,7 +165,7 @@ class SurfaceMappingTests(unittest.TestCase):
         self.soil = self.layer([self.cells(0, 6, 0, 6)] * 2, soil_class=["A", "D"])
         inputs = LandscapeInputs(terrain, self.buildings, self.roads, soil=self.soil)
         with (
-            patch("aquagraph.preparation.landscape.build_depression_map") as build,
+            patch("aquagraph.preparation.landscape.build_depression_map_and_drainage") as build,
             self.assertRaisesRegex(ValueError, "overlap"),
         ):
             prepare_landscape(inputs)

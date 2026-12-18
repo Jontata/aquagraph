@@ -1,0 +1,140 @@
+"""Packed flat-array form of a capacity graph and its capture elements, and the compiled replay of WaterSimulation."""
+
+from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+
+from ._kernels import replay as kernels
+from .routing import CaptureElements
+from .terrain.capacity import CapacityGraph
+
+_ERRORS = {
+    kernels.NO_ACTIVE_POOL: "Leaf has no active capacity pool.",
+    kernels.SPILL_INTO_ITSELF: "A pool's spill must lead to another active pool.",
+    kernels.VOLUME_OFF_CURVE: "Volume is outside this pool's storage-curve range.",
+}
+
+
+def check_status(status: int) -> None:
+    if status != kernels.REPLAY_OK:
+        raise RuntimeError(_ERRORS[status])
+
+
+@dataclass(frozen=True)
+class PackedGraph:
+    """A CapacityGraph as flat arrays indexed by node ID (entry 0 is the exterior), with its capture elements.
+
+    Leaf L's elements are element_offsets[L] to element_offsets[L + 1] - 1, as in CaptureElements.
+    """
+
+    leaf_count: int
+    parent: NDArray[np.int64]
+    children: NDArray[np.int64]
+    capacity_m3: NDArray[np.float64]
+    minimum_volume_m3: NDArray[np.float64]
+    spill_target: NDArray[np.int64]
+    curve_offsets: NDArray[np.int64]
+    curve_volume_m3: NDArray[np.float64]
+    curve_level_m: NDArray[np.float64]
+    spill_entry: NDArray[np.int64]
+    element_offsets: NDArray[np.int64]
+    element_destination: NDArray[np.int64]
+
+    @classmethod
+    def of(cls, graph: CapacityGraph, capture: CaptureElements | None = None) -> "PackedGraph":
+        nodes = graph.nodes
+        size = len(nodes) + 1
+        children = np.zeros((size, 2), dtype=np.int64)
+        for node in nodes:
+            if node.children is not None:
+                children[node.node_id] = node.children
+            elif node.node_id > graph.leaf_count:
+                raise ValueError("A merge parent must have two children.")
+
+        def column(values, dtype):
+            return np.concatenate(([0], np.fromiter(values, dtype=dtype, count=len(nodes)))).astype(dtype)
+
+        if capture is None:
+            capture = CaptureElements(np.empty(0, np.int64), np.empty(0, np.int64), np.full(size, -1, np.int64))
+        return cls(
+            graph.leaf_count,
+            column((node.parent_id for node in nodes), np.int64),
+            children,
+            column((node.capacity_m3 for node in nodes), np.float64),
+            column((node.minimum_volume_m3 for node in nodes), np.float64),
+            column((node.spill_target_leaf_id for node in nodes), np.int64),
+            graph.curve_offsets, graph.curve_volume_m3, graph.curve_level_m,
+            np.asarray(capture.spill_entries, dtype=np.int64),
+            np.searchsorted(capture.leaf_ids, np.arange(graph.leaf_count + 2)).astype(np.int64),
+            np.asarray(capture.destinations, dtype=np.int64),
+        )
+
+    @property
+    def element_count(self) -> int:
+        return self.element_destination.size
+
+
+@dataclass
+class ReplayState:
+    """One simulation's state, like WaterSimulation's; spillover_m3 holds the last batch's transfers."""
+
+    incremental_m3: NDArray[np.float64]
+    active: NDArray[np.bool_]
+    spillover_m3: NDArray[np.float64]
+    remaining_m3: NDArray[np.float64]
+
+    @classmethod
+    def dry(cls, graph: PackedGraph, element_capacities_m3: ArrayLike | None = None) -> "ReplayState":
+        """Empty pools, and elements with their event capacities (zero by default)."""
+        state = cls(
+            np.zeros(graph.parent.size), np.zeros(graph.parent.size, dtype=bool), np.zeros(graph.parent.size),
+            np.zeros(graph.element_count),
+        )
+        state.reset(graph, element_capacities_m3)
+        return state
+
+    def reset(self, graph: PackedGraph, element_capacities_m3: ArrayLike | None = None) -> None:
+        """Back to dry, reusing the arrays."""
+        self.incremental_m3[:] = 0
+        self.active[:] = False
+        self.active[1:graph.leaf_count + 1] = True
+        self.spillover_m3[:] = 0
+        self.remaining_m3[:] = _volumes(element_capacities_m3, graph.element_count, "Element capacities")
+
+
+def _volumes(values: ArrayLike | None, count: int, name: str) -> NDArray[np.float64]:
+    volumes = np.zeros(count) if values is None else np.asarray(values, dtype=np.float64)
+    if volumes.shape != (count,) or not np.isfinite(volumes).all() or (volumes < 0).any():
+        raise ValueError(f"{name} must be finite and nonnegative, {count} values.")
+    return volumes
+
+
+def add_water(
+    graph: PackedGraph, state: ReplayState, leaf_volumes_m3: ArrayLike, element_volumes_m3: ArrayLike | None = None,
+) -> tuple[float, float]:
+    """WaterSimulation.add_water on packed arrays; returns this batch's (exterior outflow, captured volume).
+
+    leaf_volumes_m3 has one volume per leaf ID plus an unused entry 0; element_volumes_m3 one per element.
+    """
+    leaf_volumes = _volumes(leaf_volumes_m3, graph.leaf_count + 1, "Leaf volumes (one per leaf ID plus entry 0)")
+    element_volumes = _volumes(element_volumes_m3, graph.element_count, "Element volumes")
+    state.spillover_m3[:] = 0
+    exterior, captured, status = kernels.replay(
+        graph.parent, graph.children, graph.capacity_m3, graph.minimum_volume_m3, graph.spill_target,
+        graph.spill_entry, graph.element_offsets, graph.element_destination,
+        leaf_volumes, element_volumes, state.remaining_m3, state.incremental_m3, state.active, state.spillover_m3,
+    )
+    check_status(status)
+    return exterior, captured
+
+
+def pool_levels(graph: PackedGraph, state: ReplayState, leaves: ArrayLike) -> NDArray[np.float64]:
+    """Water level of the active pool holding each leaf ID."""
+    leaves = np.asarray(leaves, dtype=np.int64)
+    levels = np.empty(leaves.size)
+    check_status(kernels.pool_levels(
+        leaves, graph.parent, graph.capacity_m3, graph.minimum_volume_m3, graph.curve_offsets,
+        graph.curve_volume_m3, graph.curve_level_m, state.incremental_m3, state.active, levels,
+    ))
+    return levels

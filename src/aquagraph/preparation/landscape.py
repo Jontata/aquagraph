@@ -13,7 +13,7 @@ from rasterio.features import geometry_mask, geometry_window
 from rasterio.windows import Window
 
 from ..inputs import LandscapeInputs
-from ..terrain import DepressionMap, build_depression_map
+from ..terrain import DepressionMap, Drainage, build_depression_map_and_drainage
 from .surfaces import add_surface_areas, create_surface_mapping, soil_classes
 
 _TILE_SIZE = 512
@@ -26,6 +26,7 @@ class PreparedLandscape:
     crs: CRS
     source_shape: tuple[int, int]
     surface_mapping: np.ndarray
+    drainage: Drainage | None = None
 
 
 def _read_elevation(dem: rasterio.io.DatasetReader, window: Window) -> NDArray[np.float32]:
@@ -50,12 +51,14 @@ def prepare_landscape(
     simulation_boundaries: str | Path | None = None,
     minimum_volume_m3: float = 1.0,
     depth_dtype: type[np.floating] = np.float32,
+    keep_drainage: bool = False,
 ) -> PreparedLandscape:
     """Prepare terrain and surface areas once; return only results/metadata.
 
     All raster handles are closed by their context managers. The temporary
-    surface mapping is returned for observation/road compilation; the engine
-    releases it after initialization, along with optional rendering grids.
+    surface mapping (and with keep_drainage the Drainage) is returned for
+    observation and capture-site compilation; the engine releases them after
+    initialization, along with optional rendering grids.
     """
     if not np.isfinite(minimum_volume_m3) or minimum_volume_m3 <= 0:
         raise ValueError("minimum_depression_volume_m3 must be finite and positive.")
@@ -102,10 +105,10 @@ def prepare_landscape(
         inputs.buildings, inputs.roads, soil=inputs.soil, sewered=inputs.sewered,
         transform=transform, valid_mask=np.isfinite(elevation),
     )
-    depression_map = build_depression_map(
-        elevation, minimum_volume_m3=minimum_volume_m3,
-        pixel_area_m2=pixel_area_m2, open_boundary_mask=open_boundary_mask, depth_dtype=depth_dtype,
+    depression_map, drainage = build_depression_map_and_drainage(
+        elevation, minimum_volume_m3=minimum_volume_m3, pixel_area_m2=pixel_area_m2,
+        open_boundary_mask=open_boundary_mask, depth_dtype=depth_dtype, keep_drainage=keep_drainage,
     )
     del elevation, open_boundary_mask
     depression_map = add_surface_areas(depression_map, surface_mapping, soil_classes(inputs.soil))
-    return PreparedLandscape(depression_map, transform, crs, source_shape, surface_mapping)
+    return PreparedLandscape(depression_map, transform, crs, source_shape, surface_mapping, drainage)

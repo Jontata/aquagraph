@@ -30,9 +30,9 @@ watershed. Curve-number runoff converts rainfall in millimetres into local
 volumes, with separate assumptions for sewered roofs and streets. Sewer status
 changes runoff generation; it is not a hydraulic sewer-network simulation.
 
-Each event starts dry. After any road capture, the remaining runoff is routed
-through the depression graph. Water leaving open domain boundaries is recorded
-as exterior outflow.
+Each event starts dry. Runoff is routed through the depression graph, passing
+any capture elements on its way. Water leaving open domain boundaries is
+recorded as exterior outflow.
 
 ### Observe assets without retaining a full-area raster
 
@@ -54,24 +54,36 @@ implemented.
 Without observations, the default output remains a depth raster. Keeping raster
 data is optional, not a requirement for repeated simulations.
 
-### Interventions capture only treated-road runoff
+### Interventions capture water where it crosses them
 
-Optional physical road polygons are mapped to classified street cells during
-initialization. A storm can supply a capture-capacity vector in cubic metres,
-in input road order. Capacity is allocated across each road's mapped watershed
-and sewer-class shares.
+Optional capture sites are polygons registered during initialization, such as
+road surfaces. A site's cells are the non-roof cells of retained watersheds
+under it; where sites overlap, the first one owns the cell. A site has one
+capture element per watershed it covers, holding a share of the site's
+capacities in proportion to its mapped area (or to a larger nominal
+`surface_area`, leaving the rest unused). A storm takes two capacities per site
+in cubic metres:
 
-Each share captures at most its own generated road runoff. It cannot remove
-surrounding runoff or incoming spill; overlapping roads cannot capture the same
-source water twice. Unmapped capacity remains unused. Capture storage starts
-empty for every independent event and does not release water during that event.
-The caller supplies current capacities; action choices, costs and ageing belong
-outside the flood engine.
+- **Flow-through** (planters, soakaways, tanks along a road): an element keeps
+  the water crossing its cells up to its capacity: rain on them, runoff from
+  cells upstream, spill from upstream pools entering its watershed, and the
+  overflow of elements upstream. The rest flows on to the next element or to
+  the watershed's pool.
+- **Footprint** (permeable pavement): a storage depth over the site's own cells
+  (capacity over mapped area) keeps runoff generated there before it flows on.
+
+Paths follow the eight-neighbour flow directions and continue through the
+sub-threshold depressions that preparation absorbed, over their spill saddles,
+so an element sees its whole upstream area. Elements are lumped: an element's
+overflow leaves at its cell with the largest upstream area. An element keeps
+capturing when a pond rises over it. Capture storage starts empty for every
+event and does not release water during it. The caller supplies current
+capacities; action choices, costs and ageing belong outside the flood engine.
 
 Event accounting follows:
 
 ```text
-generated runoff = road capture + retained water + exterior outflow
+generated runoff = captured water + retained water + exterior outflow
 ```
 
 Retained water is the volume stored in pools.
@@ -111,9 +123,16 @@ existing public parameter
 
 For graph-only operation, also pass `observations` as a georeferenced
 GeoDataFrame and `retain_raster=False`. The result is a one-dimensional depth
-vector in observation row order. For road capture, pass `runoff_roads`
-with polygon geometry and positive nominal `surface_area` in square metres,
-then supply `road_capacities_m3` to `simulate`.
+vector in observation row order. For capture, pass `capture_sites` with
+polygon geometry and an optional positive nominal `surface_area` in square
+metres, then supply `flow_through_m3` and/or `footprint_m3` (one per site) to
+`simulate`.
+
+For many layouts on one engine, such as reinforcement-learning steps,
+`engine.evaluate(rainfall_mm, flow_through_m3=..., footprint_m3=...)` runs the
+same event on a compiled replay of the graph. It returns the deepest water per
+observation and the generated, captured, retained and exterior volumes, without
+rasters or per-node snapshots, and caches runoff per rainfall depth.
 
 `depth_dtype` is the dtype of every depth the engine stores or returns
 (`depression_map.depth_at_spill_m`, rasters, observation vectors): `np.float32`

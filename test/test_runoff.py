@@ -9,7 +9,6 @@ import numpy as np
 import yaml
 
 from aquagraph.config import DEFAULT_CONFIG_PATH, load_runoff_model
-from aquagraph.interventions import RoadCapture
 from aquagraph.preparation.surfaces import add_surface_areas
 from aquagraph.runoff import curve_number_runoff_mm
 from aquagraph.terrain import SurfaceAreas, build_depression_map
@@ -129,7 +128,7 @@ class CatchmentRunoffTests(unittest.TestCase):
         self.assertEqual(volumes[2], other[2])
         self.assertEqual(self.model.leaf_volumes_m3(graph, 0), {1: 0, 2: 0})
 
-    def test_street_ratio_override_changes_runoff_and_road_capture(self):
+    def test_street_ratio_override_changes_leaf_and_class_runoff(self):
         streets = SurfaceAreas(0, 1000, {}, 0)
         graph = replace(self.graph, nodes=tuple(
             replace(node, surface_areas=streets) if node.node_id == 1 else node
@@ -141,13 +140,7 @@ class CatchmentRunoffTests(unittest.TestCase):
         )
         volumes = model.leaf_volumes_m3(graph, 10)
         self.assertAlmostEqual(volumes[1], 100 / 264)
-        capture = RoadCapture(
-            road_count=1, road_indices=np.array([0]), leaf_ids=np.array([1]),
-            sewered=np.array([False]), areas_m2=np.array([1000]),
-            capacity_weights=np.array([1.0]),
-        )
-        _, captured = capture.apply(volumes, 10, model, [10])
-        self.assertAlmostEqual(captured, 100 / 264)
+        self.assertAlmostEqual(model.class_depths_mm(10, ())[3], 100 / 264)  # mm on the street class
 
     def test_soil_override_applies_to_every_soil_group(self):
         soils = {1: SurfaceAreas(0, 0, {"A": 1000}, 0), 2: SurfaceAreas(0, 0, {"C": 1000}, 0)}

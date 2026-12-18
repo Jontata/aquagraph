@@ -1,4 +1,4 @@
-"""Fetch public input data for the default 14 × 17 km study area into data/.
+"""Fetch public input data for the default 11.5 × 22.4 km study area into data/.
 
     python scripts/fetch <source> [<source> ...] [--bbox MINX MINY MAXX MAXY] [--data-dir DIR]
     python scripts/fetch all          # every source except orthophoto
@@ -36,7 +36,7 @@ OPTIONAL_SOURCES = {"orthophoto"}
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("sources", nargs="+", choices=[*SOURCES, "all"])
 parser.add_argument("--bbox", nargs=4, type=float, default=DEFAULT_BBOX, metavar=("MINX", "MINY", "MAXX", "MAXY"),
-                    help="EPSG:25832, default: the 14 × 17 km study area")
+                    help="EPSG:25832, default: the 11.5 × 22.4 km study area")
 parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
 args = parser.parse_args()
 

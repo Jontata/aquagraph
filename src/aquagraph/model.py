@@ -2,6 +2,7 @@ from pathlib import Path
 from dataclasses import replace
 from functools import cached_property
 import math
+import pickle
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -20,6 +21,9 @@ from .preparation.surfaces import soil_classes
 
 if TYPE_CHECKING:
     import geopandas as gpd
+
+SAVE_FORMAT = 1  # Bump when a saved class (CapacityGraph, CaptureSites, Observations, runoff model) changes.
+EVENT_STATE = ("_evaluator", "last_simulation", "last_captured_volume_m3", "last_generated_volume_m3")
 
 
 class Aquagraph:
@@ -51,7 +55,6 @@ class Aquagraph:
             missing = set(inputs.soil["soil_class"]) - self._runoff_model.soil_curve_numbers.keys()
             if missing:
                 raise ValueError(f"Soil classes have no runoff curve number: {sorted(missing)}.")
-        self.last_simulation: WaterAdditionResult | None = None
         prepared = prepare_landscape(
             inputs,
             simulation_boundaries=simulation_boundaries,
@@ -75,6 +78,29 @@ class Aquagraph:
         if not retain_raster:
             self.capacity_graph = replace(self.capacity_graph, leaf_labels=None, ground_elevation_m=None)
             self.depression_map = None
+        self._clear_event_state()
+
+    def save(self, path: str | Path) -> None:
+        """Pickle a graph-only engine without its event state; unpickling runs code, so load only your own files."""
+        if self.depression_map is not None:
+            raise ValueError("Only graph-only engines (retain_raster=False) can be saved.")
+        state = {key: value for key, value in self.__dict__.items() if key not in EVENT_STATE}
+        with open(path, "wb") as file:
+            pickle.dump({"format": SAVE_FORMAT, "state": state}, file, protocol=pickle.HIGHEST_PROTOCOL)
+
+    @classmethod
+    def load(cls, path: str | Path) -> "Aquagraph":
+        with open(path, "rb") as file:
+            saved = pickle.load(file)
+        if not isinstance(saved, dict) or saved.get("format") != SAVE_FORMAT:
+            raise ValueError(f"{path} was not saved by this aquagraph version; prepare the engine and save it again.")
+        engine = cls.__new__(cls)
+        engine.__dict__.update(saved["state"])
+        engine._clear_event_state()
+        return engine
+
+    def _clear_event_state(self) -> None:
+        self.last_simulation: WaterAdditionResult | None = None
         self.last_captured_volume_m3 = 0.0
         self.last_generated_volume_m3 = 0.0
 

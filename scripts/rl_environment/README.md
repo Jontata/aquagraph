@@ -13,6 +13,9 @@ writes: terrain with roofs merged and culverts burned.
 ```bash
 uv run --no-project --with-editable . --with pyogrio python scripts/rl_environment DEM --episodes 2
 uv run --no-project --with-editable . --with pyogrio python scripts/rl_environment DEM --steps 5 --profile
+# prepare once and save, then load in 10 worker processes
+uv run --no-project --with-editable . --with pyogrio python scripts/rl_environment DEM --save-engine ENGINE.pkl
+uv run --no-project --with-editable . --with pyogrio --with psutil python scripts/rl_environment DEM --engine ENGINE.pkl --workers 10
 ```
 
 | Option           | Default        | Meaning                                                                 |
@@ -23,9 +26,19 @@ uv run --no-project --with-editable . --with pyogrio python scripts/rl_environme
 | `--focus-km`     | 6.5            | Side of the square whose roads are sites and observations               |
 | `--focus-centre` | 550960 6304250 | EPSG:25832 centre of that square: the middle of the town's zones        |
 | `--seed`         | 0              | Seeds the storms and the agent                                          |
+| `--save-engine`  | none           | Prepare the engine and save it, with its manifest, to this new file     |
+| `--engine`       | none           | Load the engine saved with `--save-engine` instead of preparing it      |
+| `--workers`      | 0              | Run the episodes in this many spawned processes (needs `--engine`)      |
 | `--profile`      | off            | Also print the 25 functions with the most cumulative time               |
 
 Profiling slows every call several-fold, so compare timings from runs without `--profile`.
+
+As in a training setup, the engine is built once and only loaded afterwards. `--save-engine` writes it with a
+manifest, `ENGINE.pkl.json`: the DEM file's name, size and modification time, and a digest of every input layer, site
+and point. It never overwrites a file, so build a new one after new data or a model change (curve numbers are saved
+with the engine). `--engine` refuses a file whose manifest differs from this run's. `--workers N` loads the engine in
+N `spawn`ed processes, like a vectorised trainer's workers; worker i seeds with `--seed` + 2i, so worker 0 repeats
+the in-process run. It needs `psutil`.
 
 ## What it simulates
 
@@ -62,13 +75,18 @@ points. The agent observes the sum of road depths in each district. The reward i
 
 The script prints JSON lines: first the setup (roads, points, districts), then each episode's totals (reward, mean
 rainfall, impassable road-km, captured volume, construction cost), and last the wall time per section, with count,
-total, median and 95th percentile.
+total, median and 95th percentile. With `--workers`, each episode line names its worker, and the last line also lists,
+per worker, its memory after loading the engine and at the end and its own section times.
 
 | Section          | What it times                                                     |
 | ---------------- | ----------------------------------------------------------------- |
 | `load_inputs`    | Reading the layers, building road surfaces and observation points |
+| `manifest`       | Digesting the inputs, sites and points (with an engine option)    |
 | `prepare_engine` | Preparing Aquagraph and compiling the capture sites and observations |
+| `save_engine`    | Writing the engine and its manifest (`--save-engine`)             |
+| `load_engine`    | Loading the saved engine and checking its manifest (`--engine`, and in each worker) |
 | `districts`      | Mapping roads to watersheds and grouping districts                |
+| `workers`        | Starting the workers and waiting for all their episodes (`--workers`) |
 | `episode`        | One episode                                                       |
 | `step`           | One year: building, the storm, scoring                            |
 | `evaluate`       | The Aquagraph call within a step (`Aquagraph.evaluate`)           |
@@ -91,8 +109,10 @@ peaks at 24.0 GB.
 
 | File               | Change it to                                                |
 | ------------------ | ----------------------------------------------------------- |
-| `flood_model.py`   | Change how Aquagraph is called (the only Aquagraph calls)   |
+| `flood_model.py`   | Change how Aquagraph is called (the only Aquagraph calls), or what the engine manifest covers |
 | `environment.py`   | Change the reward, the observation or what an action does  |
+| `episodes.py`      | Change the agent or what an episode reports                 |
+| `workers.py`       | Change how the worker processes start or what they report   |
 | `districts.py`     | Change the action units                                     |
 | `interventions.py` | Change intervention types and their parameters              |
 | `storms.py`        | Change the storm draw                                       |

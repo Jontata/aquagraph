@@ -1,4 +1,4 @@
-"""The only module that calls Aquagraph: preparing the engine and evaluating one storm for a layout.
+"""The only module that calls Aquagraph: preparing or loading the engine and evaluating one storm for a layout.
 
 What the environment needs from Aquagraph:
 - sites registered once: every road surface, plus observation points;
@@ -8,8 +8,15 @@ Each type's intake decides where its capacity goes: flow-through types keep the 
 runoff, runoff from upstream, spill from upstream pools), footprint types only the runoff generated on it.
 """
 
+import dataclasses
+import hashlib
+import json
+from pathlib import Path
+
+import geopandas as gpd
 import numpy as np
 import pandas as pd
+import shapely
 
 from aquagraph import Aquagraph
 from interventions import INTERVENTIONS
@@ -18,6 +25,47 @@ from interventions import INTERVENTIONS
 def prepare_engine(inputs, roads, points):
     sites = roads[["surface_area", "geometry"]]
     return Aquagraph(inputs, observations=points, capture_sites=sites, retain_raster=False)
+
+
+def engine_manifest(inputs, roads, points):
+    """The DEM file's name, size and time, and an ordered digest of every input layer, site and point."""
+    terrain = inputs.terrain.stat()
+    layers = {field.name: getattr(inputs, field.name) for field in dataclasses.fields(inputs)}
+    frames = {
+        **{name: layer for name, layer in layers.items() if isinstance(layer, gpd.GeoDataFrame)},
+        "sites": roads[["surface_area", "geometry"]], "points": points,
+    }
+    return {
+        "dem": {"name": inputs.terrain.name, "bytes": terrain.st_size, "mtime_ns": terrain.st_mtime_ns},
+        **{name: _digest(frame) for name, frame in frames.items()},
+    }
+
+
+def save_engine(engine, path, manifest):
+    engine.save(path)
+    _manifest_path(path).write_text(json.dumps(manifest, indent=2))
+
+
+def load_engine(path, manifest):
+    manifest_path = _manifest_path(path)
+    if not manifest_path.exists():
+        raise ValueError(f"{path} has no manifest {manifest_path.name}; build it again with --save-engine.")
+    saved = json.loads(manifest_path.read_text())
+    changed = sorted(key for key in manifest.keys() | saved.keys() if manifest.get(key) != saved.get(key))
+    if changed:
+        raise ValueError(f"{path} was built from other inputs ({', '.join(changed)}); save a new engine.")
+    return Aquagraph.load(path)
+
+
+def _manifest_path(path):
+    path = Path(path)
+    return path.with_name(path.name + ".json")
+
+
+def _digest(frame):
+    digest = hashlib.sha256(frame.drop(columns=frame.geometry.name).to_csv().encode())
+    digest.update(b"".join(shapely.to_wkb(frame.geometry.to_numpy())))
+    return digest.hexdigest()
 
 
 def road_watersheds(engine, road_count):

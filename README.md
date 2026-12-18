@@ -48,8 +48,7 @@ Aquagraph does not attach damage functions or asset-specific meaning to queries.
 With observations and `retain_raster=False`, the engine releases full-area
 grids after preprocessing. Storms then use only the graph, storage curves and
 sparse observation/intervention mappings. Preprocessing still needs raster-sized
-memory and is repeated for each new engine; prepared-model save/load is not
-implemented.
+memory, but it runs once: a graph-only engine can be saved and loaded (below).
 
 Without observations, the default output remains a depth raster. Keeping raster
 data is optional, not a requirement for repeated simulations.
@@ -133,6 +132,13 @@ For many layouts on one engine, such as reinforcement-learning steps,
 same event on a compiled replay of the graph. It returns the deepest water per
 observation and the generated, captured, retained and exterior volumes, without
 rasters or per-node snapshots, and caches runoff per rainfall depth.
+
+`engine.save(path)` writes a graph-only engine to a file and
+`Aquagraph.load(path)` reads it back, as freshly prepared, without the latest
+event or the replay buffers, so each worker of a training run loads the engine
+instead of preparing it. Engines with rasters are not saved. The file is a
+pickle: load only files you wrote. `load` refuses a file written with another
+`aquagraph.model.SAVE_FORMAT`; save again after changing the model code.
 
 `depth_dtype` is the dtype of every depth the engine stores or returns
 (`depression_map.depth_at_spill_m`, rasters, observation vectors): `np.float32`

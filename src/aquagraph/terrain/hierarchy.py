@@ -110,7 +110,8 @@ def build_depression_hierarchy(
     edge_basins = np.column_stack((lows, highs))
     edge_cells = None
     if keep_drainage:
-        edge_cells = np.column_stack((low_cells, high_cells)).astype(index_dtype(heights.size))
+        edge_cells = np.empty((low_cells.size, 2), index_dtype(heights.size))
+        edge_cells[:, 0], edge_cells[:, 1] = low_cells, high_cells
     del low_cells, high_cells
 
     size = 2 * sinks.size - 1

@@ -55,33 +55,38 @@ class LayoutEvaluator:
         self._pair_outputs = np.asarray(observations.output_indices, dtype=np.int64)
         self._levels = np.empty(self._observed_leaves.size)
         self._depths = np.empty(observations.count)
-        self._runoff: dict[float, tuple[SiteRunoff, float]] = {}
+        self._runoff: dict[tuple[float, bool], tuple[SiteRunoff, float]] = {}
 
-    def _event_runoff(self, rainfall_mm: float) -> tuple[SiteRunoff, float]:
-        key = float(rainfall_mm)
+    def _event_runoff(self, rainfall_mm: float, by_site: bool) -> tuple[SiteRunoff, float]:
+        """Runoff per leaf as simulate computes it without capacities, or by site (by_site), and its total."""
+        if isinstance(rainfall_mm, bool) or not (np.isfinite(rainfall_mm) and rainfall_mm >= 0):
+            raise ValueError("rainfall_mm must be a finite nonnegative number.")
+        key = (float(rainfall_mm), by_site)
         if key not in self._runoff:
-            if len(self._runoff) == RUNOFF_CACHE_SIZE:
-                del self._runoff[next(iter(self._runoff))]
-            if self.sites is None:
-                volumes = self.runoff_model.leaf_volumes_m3(self.graph, key)
+            if by_site:
+                depths = self.runoff_model.class_depths_mm(key[0], self.sites.soil_classes)
+                runoff = self.sites.runoff(np.array(depths) / 1000)
+                generated = runoff.generated_m3
+            else:
+                volumes = self.runoff_model.leaf_volumes_m3(self.graph, key[0])
                 direct = np.zeros(self.graph.leaf_count + 1)
                 direct[list(volumes)] = list(volumes.values())
                 runoff = SiteRunoff(direct, np.empty(0), np.empty((0, 0)))
                 generated = math.fsum(volumes.values())
-            else:
-                depths = self.runoff_model.class_depths_mm(key, self.sites.soil_classes)
-                runoff = self.sites.runoff(np.array(depths) / 1000)
-                generated = runoff.generated_m3
+            if len(self._runoff) == RUNOFF_CACHE_SIZE:
+                del self._runoff[next(iter(self._runoff))]
             self._runoff[key] = runoff, generated
         return self._runoff[key]
 
     def evaluate(
         self, rainfall_mm: float, flow_through_m3: ArrayLike | None = None, footprint_m3: ArrayLike | None = None,
     ) -> Evaluation:
-        runoff, generated = self._event_runoff(rainfall_mm)
-        if self.sites is None:
-            if flow_through_m3 is not None or footprint_m3 is not None:
-                raise ValueError("Capture capacities require capture_sites at initialization.")
+        """Without capacities, runoff per leaf, as simulate without capacities; with either, per site and class."""
+        by_site = flow_through_m3 is not None or footprint_m3 is not None
+        if by_site and self.sites is None:
+            raise ValueError("Capture capacities require capture_sites at initialization.")
+        runoff, generated = self._event_runoff(rainfall_mm, by_site)
+        if not by_site:
             direct, entering, footprint_captured, capacities = runoff.direct_m3, None, np.empty(0), None
         else:
             flow_through = self.sites.site_vector(flow_through_m3, "flow_through_m3")

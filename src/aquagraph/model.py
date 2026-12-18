@@ -125,8 +125,10 @@ class Aquagraph:
 
         Returns the deepest water per observation (empty without observations) and the generated,
         captured, retained and exterior volumes; renders no raster and records no last_simulation.
-        Pools match simulate's float for float. Runoff is cached per rainfall depth, and the
-        replay reuses its buffers: do not evaluate on one engine from two threads at once.
+        Pools match simulate's float for float when both get capacities or neither does (with
+        capacities, runoff is summed per site and class, which differs in the last bits). Runoff
+        is cached per rainfall depth, and the replay reuses its buffers: do not evaluate on one
+        engine from two threads at once.
         """
         return self._evaluator.evaluate(rainfall_mm, flow_through_m3, footprint_m3)
 

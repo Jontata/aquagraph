@@ -104,17 +104,27 @@ def test_dry_state_levels_are_the_pool_floors(cases):
     )
 
 
-@pytest.mark.parametrize("volumes", [[0, -1.0], [0, np.nan], [0, np.inf], [1.0], [0, 1.0, 2.0]])
-def test_invalid_volumes_are_rejected_before_changing_state(volumes):
+@pytest.mark.parametrize("volumes", [
+    [0, -1.0, 0], [0, np.nan, 0], [0, np.inf, 0], [1.0], [0, 1.0, 2.0, 3.0], [0, 1e308, 1e308],
+])
+def test_invalid_input_is_rejected_before_changing_state(volumes):
     graph = build_depression_map(
-        [[5] * 5, [5, 0, 2, 3, 5], [5] * 5], minimum_volume_m3=0.5, pixel_area_m2=1,
+        [[5] * 6, [5, 0, 2, 3, 0, 5], [5] * 6], minimum_volume_m3=0.5, pixel_area_m2=1,
     ).capacity_graph
-    assert graph.leaf_count == 1
+    assert graph.leaf_count == 2
     packed = PackedGraph.of(graph)
     state = ReplayState.dry(packed)
+    add_water(packed, state, np.r_[0, np.ones(graph.leaf_count)])
+    before = state.incremental_m3.copy()
     with pytest.raises(ValueError):
         add_water(packed, state, volumes)
-    assert not state.incremental_m3.any()
+    np.testing.assert_array_equal(state.incremental_m3, before)
+    with pytest.raises(ValueError):
+        state.reset(packed, [-1.0])
+    np.testing.assert_array_equal(state.incremental_m3, before)
+    for leaves in ([0], [graph.leaf_count + 1]):
+        with pytest.raises(ValueError):
+            pool_levels(packed, state, leaves)
 
 
 def test_replay_with_capture_elements_matches_the_reference():

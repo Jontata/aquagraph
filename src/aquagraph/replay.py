@@ -17,6 +17,9 @@ _ERRORS = {
 
 
 def check_status(status: int) -> None:
+    """Raise as WaterSimulation does: ValueError off a storage curve, RuntimeError for a broken graph."""
+    if status == kernels.VOLUME_OFF_CURVE:
+        raise ValueError(_ERRORS[status])
     if status != kernels.REPLAY_OK:
         raise RuntimeError(_ERRORS[status])
 
@@ -96,11 +99,12 @@ class ReplayState:
 
     def reset(self, graph: PackedGraph, element_capacities_m3: ArrayLike | None = None) -> None:
         """Back to dry, reusing the arrays."""
+        capacities = _volumes(element_capacities_m3, graph.element_count, "Element capacities")
         self.incremental_m3[:] = 0
         self.active[:] = False
         self.active[1:graph.leaf_count + 1] = True
         self.spillover_m3[:] = 0
-        self.remaining_m3[:] = _volumes(element_capacities_m3, graph.element_count, "Element capacities")
+        self.remaining_m3[:] = capacities
 
 
 def _volumes(values: ArrayLike | None, count: int, name: str) -> NDArray[np.float64]:
@@ -119,6 +123,8 @@ def add_water(
     """
     leaf_volumes = _volumes(leaf_volumes_m3, graph.leaf_count + 1, "Leaf volumes (one per leaf ID plus entry 0)")
     element_volumes = _volumes(element_volumes_m3, graph.element_count, "Element volumes")
+    if not np.isfinite(leaf_volumes.sum() + element_volumes.sum()):
+        raise ValueError("A batch's added water volume must remain finite.")
     state.spillover_m3[:] = 0
     exterior, captured, status = kernels.replay(
         graph.parent, graph.children, graph.capacity_m3, graph.minimum_volume_m3, graph.spill_target,
@@ -132,6 +138,8 @@ def add_water(
 def pool_levels(graph: PackedGraph, state: ReplayState, leaves: ArrayLike) -> NDArray[np.float64]:
     """Water level of the active pool holding each leaf ID."""
     leaves = np.asarray(leaves, dtype=np.int64)
+    if ((leaves < 1) | (leaves > graph.leaf_count)).any():
+        raise ValueError("Levels are only defined for existing leaf IDs.")
     levels = np.empty(leaves.size)
     check_status(kernels.pool_levels(
         leaves, graph.parent, graph.capacity_m3, graph.minimum_volume_m3, graph.curve_offsets,

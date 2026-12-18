@@ -18,8 +18,9 @@ def observed(data, sites=None, **kwargs):
     return engine(data, observations=points, capture_sites=sites, retain_raster=False, **kwargs)
 
 
-def test_without_capture_evaluate_equals_simulate():
-    model = observed(prepared(CORRIDOR))
+@pytest.mark.parametrize("sites", [None, frame([cells(6, 1, 7, 2), cells(8, 1, 9, 2)])])
+def test_without_capacities_evaluate_equals_simulate(sites):
+    model = observed(prepared(CORRIDOR), sites)
     for rainfall in (0, 52, 2000, STORM_MM, 52):
         expected = model.simulate(rainfall)
         with patch("aquagraph.model.render_depths", side_effect=AssertionError("No raster rendering")):
@@ -89,5 +90,6 @@ def test_capacities_need_sites_and_are_validated():
             model.evaluate(52, flow_through_m3=capacities)
         with pytest.raises(ValueError):
             model.evaluate(52, footprint_m3=capacities)
-    with pytest.raises(ValueError):
-        model.evaluate(-1.0)
+    for rainfall in (-1.0, np.nan, True):
+        with pytest.raises(ValueError):
+            model.evaluate(rainfall)

@@ -63,7 +63,9 @@ def test_render_rounds_the_float64_depth_once(dtype, monkeypatch):
         np.testing.assert_array_equal(actual.view(np.uint8), expected.view(np.uint8), err_msg=str(case))
 
 
-@pytest.mark.parametrize(("dtype", "largest", "overflowing"), [(np.float32, 3e38, 1e39), (np.float16, 65519.0, 65520.0)])
+@pytest.mark.parametrize(
+    ("dtype", "largest", "overflowing"), [(np.float32, 3e38, 1e39), (np.float16, 65519.0, 65520.0)],
+)
 def test_render_raises_when_a_finite_depth_overflows(dtype, largest, overflowing):
     labels, ground = np.ones((1, 1), np.uint16), np.zeros((1, 1), np.float32)
     assert render(np.array([0.0, largest]), ground, labels, depth_dtype=dtype)[0, 0] == dtype(largest)

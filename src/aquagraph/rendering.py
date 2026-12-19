@@ -20,10 +20,10 @@ def leaf_water_levels(state: "WaterAdditionResult") -> NDArray[np.float64]:
         while not state.nodes[node_id - 1].active:
             node_id = graph.node(node_id).parent_id
             if node_id == 0:
-                raise RuntimeError("Leaf has no active capacity pool.")
+                raise RuntimeError("Leaf has no active depression.")
         level = state.nodes[node_id - 1].water_level_m
         if level is None:
-            raise RuntimeError("An active pool must have a water level.")
+            raise RuntimeError("An active depression must have a water level.")
         levels[leaf] = level
     return levels
 

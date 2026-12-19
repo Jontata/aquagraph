@@ -9,17 +9,17 @@ from numpy.typing import ArrayLike, NDArray
 
 
 @dataclass(frozen=True)
-class _DrainageMapping:
+class _FlowMapping:
     """C-order indices; -1 means NoData/outside, label 0 means NoData/outlet."""
 
     flow_to: NDArray[np.int64]
-    sink_indices: NDArray[np.int64]
-    labels: NDArray[np.int64]
+    cell_sinks: NDArray[np.int64]
+    basin_labels: NDArray[np.int64]
 
 
 def _map_downhill(
     elevation: ArrayLike, open_boundary_mask: NDArray[np.bool_] | None = None,
-) -> _DrainageMapping:
+) -> _FlowMapping:
     """Route original-height plateaus downhill with an open outer boundary."""
     heights = np.ma.asarray(elevation, dtype=np.float64).filled(np.nan)
     if heights.ndim != 2 or heights.size == 0:
@@ -132,13 +132,13 @@ def _map_downhill(
             break
         sinks = downstream
     roots = sinks[:-1].reshape(heights.shape)
-    sink_indices = np.where(valid & (roots < heights.size), roots, -1)
+    cell_sinks = np.where(valid & (roots < heights.size), roots, -1)
     del roots, sinks, downstream
     flow_to[flow_to == heights.size] = -1
     labels = np.zeros(heights.shape, dtype=np.int64)
-    retained = valid & (sink_indices >= 0)
-    _, inverse = np.unique(sink_indices[retained], return_inverse=True)
-    labels[retained] = inverse + 1
-    return _DrainageMapping(
-        flow_to.astype(np.int64, copy=False), sink_indices.astype(np.int64, copy=False), labels,
+    drains_to_sink = valid & (cell_sinks >= 0)
+    _, inverse = np.unique(cell_sinks[drains_to_sink], return_inverse=True)
+    labels[drains_to_sink] = inverse + 1
+    return _FlowMapping(
+        flow_to.astype(np.int64, copy=False), cell_sinks.astype(np.int64, copy=False), labels,
     )

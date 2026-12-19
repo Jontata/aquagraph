@@ -124,7 +124,7 @@ def test_burn_requires_a_layer_crs(tmp_path):
 
 
 @pytest.fixture
-def basin_inputs(tmp_path):
+def depression_inputs(tmp_path):
     terrain = np.full((9, 9), 10, dtype=np.float32)
     terrain[2:5, 3:6] = 2
     terrain[6:8, 3:6] = 0
@@ -150,8 +150,8 @@ def build_inputs(dem):
     )
 
 
-def test_culvert_drains_upstream_pond_into_downstream_basin(tmp_path, basin_inputs):
-    terrain, surface, land_cover = basin_inputs
+def test_culvert_drains_upstream_pond_into_downstream_depression(tmp_path, depression_inputs):
+    terrain, surface, land_cover = depression_inputs
     write_culverts(land_cover, [grid_line((4.5, 4.5, 2), (4.5, 6.5, 0))])
     write_dem(terrain, surface, land_cover, tmp_path / "unburned.tif", burn_culverts=False)
     write_dem(terrain, surface, land_cover, tmp_path / "burned.tif")

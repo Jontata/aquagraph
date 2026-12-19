@@ -1,4 +1,4 @@
-"""Per-label cell counts of the watershed label grids."""
+"""Per-label cell counts of the catchment label grids."""
 
 import numpy as np
 

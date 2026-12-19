@@ -2,7 +2,7 @@
 
 A cell's direction is its neighbour step (grid.neighbor), SINK for a basin's lowest cell or DRAINS_OUTSIDE. Water
 reaching the sink of a basin that the volume filter absorbed spills over the saddle where it was absorbed, to the
-cell across it (its spill cell); a group's own lowest basin has no spill cell, so paths end at its pool.
+cell across it (its spill cell); a retained depression's own basin has no spill cell, so paths end at its pond.
 """
 
 import numpy as np
@@ -34,7 +34,7 @@ def flow_directions(flow_to, width, directions):
 
 @kernel
 def next_cell(cell, directions, width, basin_sinks, spill_cells):
-    """The cell water moves to from `cell`, or NO_CELL at a group's lowest sink or outside."""
+    """The cell water moves to from `cell`, or NO_CELL at a retained depression's sink or outside."""
     direction = directions[cell]
     if direction < SINK:
         return neighbor(cell // width, cell % width, direction, directions.size // width, width)
@@ -53,7 +53,7 @@ def compile_sites(
     site_cells (ascending) are the cells of the elements, cell_elements[i] the element of site_cells[i]; a cell's
     class is class_of_code[classes[cell]]. An element's local cells are its own cells and those whose path reaches
     one of them before any other site cell. Its outlet is its cell with the most cells upstream, and its
-    destination the element of the next site cell after the outlet (-1: the pool); upstream counts grow strictly
+    destination the element of the next site cell after the outlet (-1: the pond); upstream counts grow strictly
     along paths, so destinations never cycle. Returns (local counts, own counts) per element and class,
     destinations, and the first element on the path from each entry cell (-1 for none or a negative cell).
     """

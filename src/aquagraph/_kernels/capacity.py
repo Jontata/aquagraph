@@ -1,4 +1,4 @@
-"""Per-leaf height distributions and compressed storage curves of the capacity graph."""
+"""Per-leaf height distributions and compressed level-volume curves of the capacity graph."""
 
 import numpy as np
 
@@ -17,7 +17,7 @@ def leaf_level_distributions(heights, labels, top_levels):
     """Sorted distinct heights and cell counts per leaf, counting cells at or below the leaf's top level.
 
     Returns (offsets, levels, frequencies, lowest): leaf l owns levels[offsets[l]:offsets[l + 1]], and
-    lowest[l] is its lowest height over all its cells. Higher cells never reach a storage curve.
+    lowest[l] is its lowest height over all its cells. Higher cells never reach a level-volume curve.
     """
     label_count = top_levels.size
     lowest = np.full(label_count, np.inf)
@@ -76,8 +76,8 @@ def merge_distributions(left_levels, left_frequencies, right_levels, right_frequ
 
 
 @kernel
-def storage_curve(levels, frequencies, low, high, baseline, pixel_area_m2):
-    """(status, volumes, levels, error) of the compressed curve of a pool operating from low to high.
+def level_volume_curve(levels, frequencies, low, high, baseline, pixel_area_m2):
+    """(status, volumes, levels, error) of the compressed curve of a depression filling from low to high.
 
     Knots are low, every level strictly between and high; the volume at a knot is the volume below
     it, shifted so the first knot holds `baseline`.

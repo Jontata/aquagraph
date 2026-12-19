@@ -9,7 +9,7 @@ from aquagraph.terrain import build_depression_map
 from aquagraph.terrain.capacity import build_capacity_graph
 
 
-def two_pool_map():
+def two_depression_map():
     return build_depression_map(
         [[5] * 5, [5, 0, 2, 1, 5], [5] * 5],
         minimum_volume_m3=0.5, pixel_area_m2=1,
@@ -17,8 +17,8 @@ def two_pool_map():
 
 
 class CapacityGraphTests(unittest.TestCase):
-    def test_binary_parent_has_exact_merge_spill_and_storage_endpoints(self):
-        depression_map = two_pool_map()
+    def test_binary_parent_has_exact_merge_spill_and_capacity_endpoints(self):
+        depression_map = two_depression_map()
         graph = depression_map.capacity_graph
         self.assertIs(graph.leaf_labels, depression_map.catchment_labels)
         self.assertEqual(graph.leaf_count, 2)
@@ -32,7 +32,7 @@ class CapacityGraphTests(unittest.TestCase):
         self.assertEqual(parent.minimum_volume_m3, left.capacity_m3 + right.capacity_m3)
         self.assertEqual(parent.minimum_volume_m3, 3)
         self.assertEqual(parent.capacity_m3, 12)
-        curve = graph.storage_curve(parent.node_id)
+        curve = graph.level_volume_curve(parent.node_id)
         np.testing.assert_array_equal(curve.volume_m3, [3, 12])
         np.testing.assert_array_equal(curve.level_m, [2, 5])
         self.assertEqual(curve.level_for_volume(6), 3)
@@ -51,7 +51,7 @@ class CapacityGraphTests(unittest.TestCase):
         labels = np.zeros(elevation.shape, dtype=np.uint16)
         labels[1, 1:-1] = 1
         graph = build_capacity_graph(elevation, labels, pixel_area_m2=0.16)
-        curve = graph.storage_curve(1)
+        curve = graph.level_volume_curve(1)
         exact_levels = np.append(ground, 10.0)
         counts = np.searchsorted(ground, exact_levels, side="left")
         sums = np.concatenate(([0.0], np.cumsum(ground)))
@@ -81,7 +81,7 @@ class CapacityGraphTests(unittest.TestCase):
         self.assertEqual(len(parents), 2)
         zero_range = [node for node in parents if node.minimum_level_m == node.spill_level_m]
         self.assertEqual(len(zero_range), 1)
-        curve = graph.storage_curve(zero_range[0].node_id)
+        curve = graph.level_volume_curve(zero_range[0].node_id)
         self.assertEqual(curve.volume_m3.size, 1)
         self.assertEqual(curve.level_for_volume(float(curve.volume_m3[0])), 2)
 
@@ -91,21 +91,21 @@ class CapacityGraphTests(unittest.TestCase):
         labels = np.zeros(elevation.shape, dtype=np.uint16)
         labels[1, 1:-1] = 1
         graph = build_capacity_graph(elevation, labels, pixel_area_m2=1)
-        self.assertGreater(graph.storage_curve(1).volume_m3.size, 100)
+        self.assertGreater(graph.level_volume_curve(1).volume_m3.size, 100)
         self.assertLessEqual(graph.node(1).curve_error_m, 0.01)
 
     def test_curve_rejects_out_of_range_queries(self):
-        graph = two_pool_map().capacity_graph
+        graph = two_depression_map().capacity_graph
         for value in (-1, 100, np.nan, np.inf):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                graph.storage_curve(1).level_for_volume(value)
+                graph.level_volume_curve(1).level_for_volume(value)
         for node_id in (0, -1, 99):
             with self.subTest(node_id=node_id), self.assertRaises(ValueError):
-                graph.storage_curve(node_id)
+                graph.level_volume_curve(node_id)
 
 
 class WaterSimulationTests(unittest.TestCase):
-    def test_additions_fill_the_retained_pool_and_preserve_mass(self):
+    def test_additions_fill_the_retained_depression_and_preserve_mass(self):
         elevation = [[9] * 9, [2, 0, 1, 2, 4, 3.5, 4, 6, 9], [9] * 9]
         graph = build_depression_map(
             elevation, minimum_volume_m3=1, pixel_area_m2=1,
@@ -113,38 +113,38 @@ class WaterSimulationTests(unittest.TestCase):
         self.assertEqual(graph.leaf_count, 1)
         simulation = WaterSimulation(graph)
         first = simulation.add_water({1: 1.5})
-        self.assertEqual(first.nodes[0].stored_volume_m3, 1.5)
+        self.assertEqual(first.nodes[0].pond_volume_m3, 1.5)
         np.testing.assert_array_equal(render_depths(first)[1], [0, 1.25, 0.25, 0, 0, 0, 0, 0, 0])
         with self.assertRaises(ValueError):
             simulation.add_water({1: 0.5, 0: 1})
-        self.assertEqual(simulation.snapshot().retained_volume_m3, 1.5)
+        self.assertEqual(simulation.snapshot().ponded_volume_m3, 1.5)
         full = simulation.add_water({1: 10})
-        self.assertEqual(full.retained_volume_m3, 3)
-        self.assertEqual(full.exterior_outflow_m3, 8.5)
+        self.assertEqual(full.ponded_volume_m3, 3)
+        self.assertEqual(full.outflow_m3, 8.5)
         self.assertEqual(full.cumulative_added_volume_m3, 11.5)
         self.assertEqual(float(render_depths(full).sum()), 3)
-        self.assertEqual(first.retained_volume_m3, 1.5)
-        self.assertEqual(WaterSimulation(graph).snapshot().retained_volume_m3, 0)
+        self.assertEqual(first.ponded_volume_m3, 1.5)
+        self.assertEqual(WaterSimulation(graph).snapshot().ponded_volume_m3, 0)
 
-    def test_spill_and_direct_additions_are_preserved_across_pool_merges(self):
-        simulation = WaterSimulation(two_pool_map().capacity_graph)
+    def test_spill_and_direct_additions_are_preserved_across_pond_merges(self):
+        simulation = WaterSimulation(two_depression_map().capacity_graph)
         spilled = simulation.add_water({1: 2.5})
-        self.assertEqual(spilled.nodes[1].stored_volume_m3, 0.5)
+        self.assertEqual(spilled.nodes[1].pond_volume_m3, 0.5)
         simulation.add_water({2: 0.25})
         merged = simulation.add_water({1: 0.25})
         self.assertTrue(merged.nodes[2].active)
-        self.assertEqual(merged.nodes[2].stored_volume_m3, 3)
-        self.assertEqual(merged.retained_volume_m3, 3)
+        self.assertEqual(merged.nodes[2].pond_volume_m3, 3)
+        self.assertEqual(merged.ponded_volume_m3, 3)
         updated = simulation.add_water({2: 0.5})
-        self.assertEqual(updated.nodes[2].stored_volume_m3, 3.5)
-        self.assertEqual(updated.retained_volume_m3, 3.5)
+        self.assertEqual(updated.nodes[2].pond_volume_m3, 3.5)
+        self.assertEqual(updated.ponded_volume_m3, 3.5)
         self.assertEqual(
-            sum(node.stored_volume_m3 for node in updated.nodes if node.active),
-            updated.retained_volume_m3,
+            sum(node.pond_volume_m3 for node in updated.nodes if node.active),
+            updated.ponded_volume_m3,
         )
 
-    def test_overflow_fills_neighbor_before_merging(self):
-        simulation = WaterSimulation(two_pool_map().capacity_graph)
+    def test_spill_fills_neighbor_before_merging(self):
+        simulation = WaterSimulation(two_depression_map().capacity_graph)
         result = simulation.add_water({1: 2.5})
         left, right, parent = result.nodes
         self.assertTrue(left.active)
@@ -152,39 +152,39 @@ class WaterSimulationTests(unittest.TestCase):
         self.assertFalse(parent.active)
         self.assertEqual(left.water_level_m, 2)
         self.assertEqual(right.water_level_m, 1.5)
-        self.assertEqual((left.stored_volume_m3, right.stored_volume_m3), (2, 0.5))
-        self.assertEqual(left.spillover_m3, 0.5)
-        self.assertEqual(result.retained_volume_m3, 2.5)
-        self.assertEqual(result.exterior_outflow_m3, 0)
+        self.assertEqual((left.pond_volume_m3, right.pond_volume_m3), (2, 0.5))
+        self.assertEqual(left.spill_m3, 0.5)
+        self.assertEqual(result.ponded_volume_m3, 2.5)
+        self.assertEqual(result.outflow_m3, 0)
 
     def test_merge_and_additions_to_children_of_an_active_parent(self):
-        simulation = WaterSimulation(two_pool_map().capacity_graph)
+        simulation = WaterSimulation(two_depression_map().capacity_graph)
         merged = simulation.add_water({1: 3})
         self.assertEqual([node.node_id for node in merged.nodes if node.active], [3])
         self.assertEqual(merged.nodes[2].water_level_m, 2)
         result = simulation.add_water({2: 3})
         self.assertEqual(result.nodes[2].water_level_m, 3)
-        self.assertEqual(result.nodes[2].stored_volume_m3, 6)
-        self.assertEqual(result.retained_volume_m3, 6)
-        self.assertEqual(sum(node.stored_volume_m3 for node in result.nodes if node.active), 6)
-        self.assertEqual(result.nodes[1].spillover_m3, 0)
+        self.assertEqual(result.nodes[2].pond_volume_m3, 6)
+        self.assertEqual(result.ponded_volume_m3, 6)
+        self.assertEqual(sum(node.pond_volume_m3 for node in result.nodes if node.active), 6)
+        self.assertEqual(result.nodes[1].spill_m3, 0)
         # A previous result is a snapshot, not mutable simulation state.
-        self.assertEqual(merged.retained_volume_m3, 3)
+        self.assertEqual(merged.ponded_volume_m3, 3)
 
-    def test_root_overflow_is_permanent_and_mass_is_not_double_counted(self):
-        simulation = WaterSimulation(two_pool_map().capacity_graph)
+    def test_root_spill_is_permanent_and_mass_is_not_double_counted(self):
+        simulation = WaterSimulation(two_depression_map().capacity_graph)
         first = simulation.add_water({1: 16})
-        self.assertEqual(first.retained_volume_m3, 12)
-        self.assertEqual(first.exterior_outflow_m3, 4)
-        self.assertEqual(first.nodes[2].spillover_m3, 4)
+        self.assertEqual(first.ponded_volume_m3, 12)
+        self.assertEqual(first.outflow_m3, 4)
+        self.assertEqual(first.nodes[2].spill_m3, 4)
         second = simulation.add_water({2: 2})
-        self.assertEqual(second.retained_volume_m3, 12)
-        self.assertEqual(second.exterior_outflow_m3, 2)
-        self.assertEqual(second.cumulative_exterior_outflow_m3, 6)
+        self.assertEqual(second.ponded_volume_m3, 12)
+        self.assertEqual(second.outflow_m3, 2)
+        self.assertEqual(second.cumulative_outflow_m3, 6)
         self.assertEqual(second.cumulative_added_volume_m3, 18)
         self.assertEqual(second.nodes[2].water_level_m, 5)
 
-    def test_saturated_decimal_pool_uses_its_exact_storage_curve_endpoint(self):
+    def test_saturated_decimal_depression_uses_its_exact_level_volume_curve_endpoint(self):
         area = 0.9973662248101309
         saddle = 1.296954940572705
         boundary = 4.605050109098916
@@ -195,12 +195,12 @@ class WaterSimulationTests(unittest.TestCase):
         simulation = WaterSimulation(graph)
         result = simulation.add_water({1: 1000})
         self.assertEqual(result.nodes[2].water_level_m, boundary)
-        self.assertAlmostEqual(result.retained_volume_m3, graph.nodes[2].capacity_m3)
-        self.assertAlmostEqual(result.retained_volume_m3 + result.exterior_outflow_m3, 1000)
+        self.assertAlmostEqual(result.ponded_volume_m3, graph.nodes[2].capacity_m3)
+        self.assertAlmostEqual(result.ponded_volume_m3 + result.outflow_m3, 1000)
         self.assertTrue(np.isfinite(simulation.render_depths()).all())
         second = simulation.add_water({2: 1})
         self.assertEqual(second.nodes[2].water_level_m, boundary)
-        self.assertEqual(second.exterior_outflow_m3, 1)
+        self.assertEqual(second.outflow_m3, 1)
 
     def test_nested_merges_and_equal_saddles_terminate(self):
         result = build_depression_map(
@@ -212,23 +212,23 @@ class WaterSimulationTests(unittest.TestCase):
         active = [node for node in state.nodes if node.active]
         self.assertEqual(len(active), 1)
         self.assertAlmostEqual(active[0].water_level_m, 2.2)
-        self.assertEqual(state.retained_volume_m3, 7)
+        self.assertEqual(state.ponded_volume_m3, 7)
         full = simulation.add_water({3: 100})
-        self.assertEqual(full.retained_volume_m3, 21)
-        self.assertEqual(full.cumulative_exterior_outflow_m3, 86)
+        self.assertEqual(full.ponded_volume_m3, 21)
+        self.assertEqual(full.cumulative_outflow_m3, 86)
 
-    def test_spills_can_pass_through_a_lower_exterior_draining_pool(self):
+    def test_spills_can_pass_through_a_lower_depression_draining_outside(self):
         elevation = np.full((5, 7), 9.0)
         elevation[2, 1:] = [0, 2, 1, 3, 0, 1]
         result = build_depression_map(elevation, minimum_volume_m3=0.5, pixel_area_m2=1)
         simulation = WaterSimulation(result.capacity_graph)
         state = simulation.add_water({1: 100})
-        self.assertEqual(state.retained_volume_m3, 7)
-        self.assertEqual(state.exterior_outflow_m3, 93)
+        self.assertEqual(state.ponded_volume_m3, 7)
+        self.assertEqual(state.outflow_m3, 93)
         self.assertEqual(len([node for node in state.nodes if node.active]), 2)
         # Multiple node transfers are not separate losses from the domain.
         self.assertGreater(
-            sum(node.spillover_m3 for node in state.nodes), state.exterior_outflow_m3,
+            sum(node.spill_m3 for node in state.nodes), state.outflow_m3,
         )
 
     def test_nested_parents_activate_only_at_their_respective_saddles(self):
@@ -240,25 +240,25 @@ class WaterSimulationTests(unittest.TestCase):
         partial = simulation.add_water({1: 8})
         active = [node for node in partial.nodes if node.active]
         self.assertEqual({node.node_id for node in active}, {3, 4})
-        self.assertEqual([node.stored_volume_m3 for node in active], [2, 6])
+        self.assertEqual([node.pond_volume_m3 for node in active], [2, 6])
         merged = simulation.add_water({3: 1})
         self.assertEqual([node.node_id for node in merged.nodes if node.active], [5])
         self.assertEqual(merged.nodes[4].water_level_m, 3)
-        self.assertEqual(merged.nodes[4].stored_volume_m3, 9)
+        self.assertEqual(merged.nodes[4].pond_volume_m3, 9)
         full = simulation.add_water({2: 12})
-        self.assertEqual(full.retained_volume_m3, 19)
-        self.assertEqual(full.exterior_outflow_m3, 2)
+        self.assertEqual(full.ponded_volume_m3, 19)
+        self.assertEqual(full.outflow_m3, 2)
 
     def test_invalid_batch_is_rejected_without_partial_addition(self):
-        simulation = WaterSimulation(two_pool_map().capacity_graph)
+        simulation = WaterSimulation(two_depression_map().capacity_graph)
         for additions in ({1: 1, 0: 2}, {3: 1}, {1: -1}, {1: np.nan}, {1: np.inf}, {True: 1}):
             with self.subTest(additions=additions), self.assertRaises(ValueError):
                 simulation.add_water(additions)
-            self.assertEqual(simulation.snapshot().retained_volume_m3, 0)
+            self.assertEqual(simulation.snapshot().ponded_volume_m3, 0)
             self.assertEqual(simulation.snapshot().cumulative_added_volume_m3, 0)
 
     def test_depth_raster_is_rendered_only_when_requested(self):
-        result = two_pool_map()
+        result = two_depression_map()
         simulation = WaterSimulation(result.capacity_graph)
         dry = simulation.render_depths()
         np.testing.assert_array_equal(dry, 0)
@@ -284,13 +284,13 @@ class WaterSimulationTests(unittest.TestCase):
             simulation.add_water({1: 1})
 
     def test_independent_states_share_graph_and_not_stored_water(self):
-        graph = two_pool_map().capacity_graph
+        graph = two_depression_map().capacity_graph
         first, second = WaterSimulation(graph), WaterSimulation(graph)
         first.add_water({1: 1})
-        self.assertEqual(second.snapshot().retained_volume_m3, 0)
+        self.assertEqual(second.snapshot().ponded_volume_m3, 0)
         self.assertIs(first.capacity_graph, second.capacity_graph)
 
-    def test_saved_result_renders_independently_of_later_pool_merges(self):
+    def test_saved_result_renders_independently_of_later_pond_merges(self):
         elevation = np.array([[5] * 5, [5, 0, 2, 1, 5], [5] * 5], dtype=float)
         elevation[0, 0] = np.nan
         graph = build_depression_map(

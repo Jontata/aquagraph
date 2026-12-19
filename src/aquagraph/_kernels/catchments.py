@@ -1,4 +1,4 @@
-"""Eight-neighbour steepest descent, plateau routing and sink labels on flat C-order grids."""
+"""Eight-neighbour steepest descent, plateau routing and basin labels on flat C-order grids."""
 
 import numpy as np
 from numba import prange
@@ -13,8 +13,8 @@ UNKNOWN_SINK = -2
 
 
 @kernel
-def map_downhill(heights, width, open_boundary, flow_to, sink_indices, labels):
-    """Fill flow_to (OUTSIDE for invalid and outside-draining cells), sink_indices and labels.
+def map_downhill(heights, width, open_boundary, flow_to, cell_sinks, labels):
+    """Fill flow_to (OUTSIDE for invalid and outside-draining cells), cell_sinks and labels.
 
     A label is the 1-based rank of the cell's sink among all sinks in index order, or 0.
     An empty `open_boundary` means no open cells besides the grid border.
@@ -22,8 +22,8 @@ def map_downhill(heights, width, open_boundary, flow_to, sink_indices, labels):
     _steepest_descent(heights, width, open_boundary, flow_to)
     for start in range(heights.size):
         if flow_to[start] == UNRESOLVED:
-            _route_plateau(start, heights, width, open_boundary, flow_to, sink_indices)
-    _label_sinks(flow_to, sink_indices, labels)
+            _route_plateau(start, heights, width, open_boundary, flow_to, cell_sinks)
+    _label_basins(flow_to, cell_sinks, labels)
 
 
 @kernel
@@ -115,37 +115,37 @@ def _route_plateau(start, heights, width, open_boundary, flow_to, queue):
 
 
 @kernel
-def _label_sinks(flow_to, sink_indices, labels):
+def _label_basins(flow_to, cell_sinks, labels):
     """Follow flow_to to each cell's sink (a self-pointing cell) and rank the sinks as labels.
 
     Each walk stops at the first cell with a known sink and writes the result back along its path.
     """
     rank = 0
     for index in range(flow_to.size):
-        sink_indices[index] = UNKNOWN_SINK
+        cell_sinks[index] = UNKNOWN_SINK
         if flow_to[index] == index:
             rank += 1
             labels[index] = rank
         else:
             labels[index] = 0
     for start in range(flow_to.size):
-        if sink_indices[start] != UNKNOWN_SINK:
+        if cell_sinks[start] != UNKNOWN_SINK:
             continue
-        sink = _find_sink(start, flow_to, sink_indices)
+        sink = _find_sink(start, flow_to, cell_sinks)
         label = labels[sink] if sink != OUTSIDE else 0
         current = start
-        while current != OUTSIDE and sink_indices[current] == UNKNOWN_SINK:
-            sink_indices[current] = sink
+        while current != OUTSIDE and cell_sinks[current] == UNKNOWN_SINK:
+            cell_sinks[current] = sink
             labels[current] = label
             current = flow_to[current]
 
 
 @kernel
-def _find_sink(start, flow_to, sink_indices):
+def _find_sink(start, flow_to, cell_sinks):
     current = start
     while True:
-        if sink_indices[current] != UNKNOWN_SINK:
-            return sink_indices[current]
+        if cell_sinks[current] != UNKNOWN_SINK:
+            return cell_sinks[current]
         target = flow_to[current]
         if target == current or target == OUTSIDE:
             return target

@@ -41,7 +41,7 @@ class Aquagraph:
         retain_raster: bool = True,
         depth_dtype: type[np.floating] = np.float32,
     ) -> None:
-        """Prepare watersheds in memory, retaining no source elevation arrays.
+        """Prepare catchments in memory, retaining no source elevation arrays.
 
         depth_dtype, np.float32 or np.float16, is the dtype of every stored or returned depth.
         capture_sites are polygons (optional nominal surface_area in m2) where capture
@@ -60,7 +60,7 @@ class Aquagraph:
             simulation_boundaries=simulation_boundaries,
             minimum_volume_m3=minimum_depression_volume_m3,
             depth_dtype=self.depth_dtype,
-            keep_drainage=capture_sites is not None,
+            keep_flow_paths=capture_sites is not None,
         )
         self.depression_map = prepared.depression_map
         self.transform = prepared.transform
@@ -112,11 +112,11 @@ class Aquagraph:
         Caller supplies rainfall depth in mm; no event or return period is sampled.
         Starts dry, using class/sewer-specific CNs and instantaneous fill/spill/merge.
         Raster NoData stays NaN; registered queries return a 1D depth vector.
-        No pond drainage or time stepping is modeled. flow_through_m3 and
+        No pond emptying or time stepping is modeled. flow_through_m3 and
         footprint_m3 are capture capacities per site (capture.CaptureSites);
         either routes the event through the capture elements.
         last_simulation records the latest successful event's
-        retained volumes and spill/exterior transfers, without caching depths.
+        ponded volumes and spill/outflow transfers, without caching depths.
         """
         graph = self.depression_map.capacity_graph if self.depression_map is not None else self.capacity_graph
         if flow_through_m3 is None and footprint_m3 is None:
@@ -150,8 +150,8 @@ class Aquagraph:
         """simulate's event on the compiled replay, for evaluating many layouts (e.g. RL steps).
 
         Returns the deepest water per observation (empty without observations) and the generated,
-        captured, retained and exterior volumes; renders no raster and records no last_simulation.
-        Pools match simulate's float for float when both get capacities or neither does (with
+        captured, ponded and outflow volumes; renders no raster and records no last_simulation.
+        Ponds match simulate's float for float when both get capacities or neither does (with
         capacities, runoff is summed per site and class, which differs in the last bits). Runoff
         is cached per rainfall depth, and the replay reuses its buffers: do not evaluate on one
         engine from two threads at once.

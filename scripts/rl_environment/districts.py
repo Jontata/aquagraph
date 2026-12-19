@@ -1,12 +1,12 @@
-"""Action units: districts, groups of watersheds that drain together, sized by catchment area."""
+"""Action units: districts, sets of catchments that spill into one another, sized by catchment area."""
 
 import numpy as np
 
 
 def districts_of_leaves(graph, min_area_m2):
-    """District per leaf: watersheds gathered downstream until their catchment reaches min_area_m2.
+    """District per leaf: catchments gathered downstream until their catchment reaches min_area_m2.
 
-    Downstream of a node is its merge-tree parent, or for a root the leaf its overflow spills into (0: outside).
+    Downstream of a node is its merge-tree parent, or for a root the leaf it spills into (0: outside).
     """
     downstream = np.array([node.parent_id or node.spill_target_leaf_id for node in graph.nodes])
     pending_upstream = np.bincount(downstream, minlength=len(graph.nodes) + 1)[1:]
@@ -32,7 +32,7 @@ def districts_of_leaves(graph, min_area_m2):
 
 
 def district_of_roads(graph, road_leaf, min_area_m2):
-    """Each road's district, numbered over the districts that hold roads; -1 for roads in no watershed."""
+    """Each road's district, numbered over the districts that hold roads; -1 for roads in no catchment."""
     district = np.where(road_leaf > 0, districts_of_leaves(graph, min_area_m2)[road_leaf], -1)
     actionable = np.unique(district[district >= 0])
     return np.where(district >= 0, np.searchsorted(actionable, district), -1), len(actionable)

@@ -11,7 +11,7 @@ from .catchments import _map_downhill
 
 @dataclass(frozen=True)
 class DepressionHierarchy:
-    """Unrounded watershed/spill graph and its ascending-flood binary merge tree.
+    """Unrounded catchment/spill graph and its ascending-flood binary merge tree.
 
     Basin/leaf 0 is the outside outlet at -infinity. Internal tree nodes start
     after the leaves. Same-height merges are simultaneous flood events represented
@@ -21,31 +21,31 @@ class DepressionHierarchy:
     elevation: NDArray[np.float64]
     basin_labels: NDArray[np.int64]
     basin_sinks: NDArray[np.int64]
-    basin_floor_m: NDArray[np.float64]
+    basin_sink_m: NDArray[np.float64]
     edge_basins: NDArray[np.int64]
     edge_spill_m: NDArray[np.float64]
     node_children: NDArray[np.int64]
     node_parent: NDArray[np.int64]
     node_merge_m: NDArray[np.float64]
     node_spill_m: NDArray[np.float64]
-    node_floor_m: NDArray[np.float64]
+    node_sink_m: NDArray[np.float64]
 
 
 @dataclass(frozen=True)
 class VolumeDepressionMapping:
-    """Volume-qualified depression/catchment IDs; 0 means no retained group.
+    """Volume-qualified depression/catchment IDs; 0 means no retained depression.
 
-    Spill/floor/sink/storage vectors are indexed by group ID; 0 is unused.
+    Spill-level, sink and capacity vectors are indexed by catchment ID; 0 is unused.
     Depths describe separate filling-to-spill states, not one rainfall event.
     """
 
     catchment_labels: NDArray[np.int64]
     depression_labels: NDArray[np.int64]
     depth_at_spill_m: NDArray[np.float64]
-    spill_elevation_m: NDArray[np.float64]
-    floor_elevation_m: NDArray[np.float64]
-    sink_indices: NDArray[np.int64]
-    storage_volume_m3: NDArray[np.float64]
+    spill_level_m: NDArray[np.float64]
+    sink_elevation_m: NDArray[np.float64]
+    sink_cells: NDArray[np.int64]
+    depression_capacity_m3: NDArray[np.float64]
 
 
 def _find_root(parent: NDArray[np.int64], index: int) -> int:
@@ -67,14 +67,14 @@ def build_depression_hierarchy(
     heights = np.ma.asarray(elevation, dtype=np.float64).filled(np.nan)
     base = _map_downhill(heights, open_boundary_mask)
     valid = np.isfinite(heights)
-    labels = base.labels
+    labels = base.basin_labels
     sinks = np.concatenate((
         np.array([-1], dtype=np.int64),
-        np.unique(base.sink_indices[labels > 0]),
+        np.unique(base.cell_sinks[labels > 0]),
     ))
     del base
-    floors = np.full(sinks.size, -np.inf, dtype=np.float64)
-    floors[1:] = heights.ravel()[sinks[1:]]
+    sinks_m = np.full(sinks.size, -np.inf, dtype=np.float64)
+    sinks_m[1:] = heights.ravel()[sinks[1:]]
     height, width = heights.shape
     pair_dtype = np.int32 if sinks.size - 1 <= np.iinfo(np.int32).max else np.int64
     pairs = []
@@ -112,9 +112,9 @@ def build_depression_hierarchy(
     node_parent = np.full(size, -1, dtype=np.int64)
     merge_m = np.full(size, np.nan, dtype=np.float64)
     spill_m = np.full(size, np.nan, dtype=np.float64)
-    node_floor = np.full(size, np.nan, dtype=np.float64)
-    merge_m[:sinks.size] = floors
-    node_floor[:sinks.size] = floors
+    node_sink = np.full(size, np.nan, dtype=np.float64)
+    merge_m[:sinks.size] = sinks_m
+    node_sink[:sinks.size] = sinks_m
     parent = np.arange(sinks.size, dtype=np.int64)
     current_node = parent.copy()
     next_node = sinks.size
@@ -127,7 +127,7 @@ def build_depression_hierarchy(
         node_parent[[left, right]] = next_node
         spill_m[[left, right]] = saddle
         merge_m[next_node] = saddle
-        node_floor[next_node] = min(node_floor[left], node_floor[right])
+        node_sink[next_node] = min(node_sink[left], node_sink[right])
         parent[rb] = ra
         current_node[ra] = next_node
         next_node += 1
@@ -135,21 +135,21 @@ def build_depression_hierarchy(
     if any(_find_root(parent, i) != outside_root for i in range(sinks.size)):
         raise ValueError("A valid elevation component has no path to the open outer boundary.")
     return DepressionHierarchy(
-        heights, labels, sinks, floors, edge_basins, edge_spill,
+        heights, labels, sinks, sinks_m, edge_basins, edge_spill,
         children[:next_node], node_parent[:next_node], merge_m[:next_node],
-        spill_m[:next_node], node_floor[:next_node],
+        spill_m[:next_node], node_sink[:next_node],
     )
 
 
 def map_volume_depressions(
     hierarchy: DepressionHierarchy, *, minimum_volume_m3: float, pixel_area_m2: float,
 ) -> VolumeDepressionMapping:
-    """Retain basins storing at least x m3 at their first remaining spill.
+    """Retain depressions holding at least x m3 at their first remaining spill.
 
     Activate pixels below each ascending saddle, maintaining submerged cell
-    counts and elevation sums per union-find component. A small-volume basin
-    joins a qualified neighbor; if both are small, retain their deepest bottom.
-    Never replace a qualified bottom with a deeper but disconnected small pit.
+    counts and elevation sums per union-find component. A small depression
+    joins a qualified neighbor; if both are small, retain their deepest sink.
+    Never replace a qualified sink with a deeper but disconnected small depression.
     """
     if not np.isfinite(minimum_volume_m3) or minimum_volume_m3 <= 0:
         raise ValueError("minimum_volume_m3 must be finite and positive.")
@@ -199,7 +199,7 @@ def map_volume_depressions(
             survivor, absorbed = ra, rb
         elif qualifies_b:
             survivor, absorbed = rb, ra
-        elif (hierarchy.basin_floor_m[ra], ra) <= (hierarchy.basin_floor_m[rb], rb):
+        elif (hierarchy.basin_sink_m[ra], ra) <= (hierarchy.basin_sink_m[rb], rb):
             survivor, absorbed = ra, rb
         else:
             survivor, absorbed = rb, ra
@@ -208,23 +208,23 @@ def map_volume_depressions(
         elevation_sum[survivor] += elevation_sum[absorbed]
 
     del order
-    result = _map_basin_groups(hierarchy, parent, pixel_area_m2=pixel_area_m2)
-    if not np.all(result.storage_volume_m3[1:] >= minimum_volume_m3):
-        raise RuntimeError("Retained basin does not meet the minimum volume at its spill.")
+    result = _map_retained_depressions(hierarchy, parent, pixel_area_m2=pixel_area_m2)
+    if not np.all(result.depression_capacity_m3[1:] >= minimum_volume_m3):
+        raise RuntimeError("Retained depression does not meet the minimum volume at its spill.")
     return result
 
 
-def _map_basin_groups(
+def _map_retained_depressions(
     hierarchy: DepressionHierarchy, parent: NDArray[np.int64], *,
     pixel_area_m2: float,
 ) -> VolumeDepressionMapping:
-    floors = hierarchy.basin_floor_m
+    sinks_m = hierarchy.basin_sink_m
     roots = np.array([_find_root(parent, i) for i in range(parent.size)], dtype=np.int64)
     retained = np.unique(roots[roots != 0])
     retained = retained[np.argsort(hierarchy.basin_sinks[retained])]
-    root_to_group = np.zeros(parent.size, dtype=np.int64)
-    root_to_group[retained] = np.arange(1, retained.size + 1)
-    leaf_to_group = root_to_group[roots]
+    root_to_depression = np.zeros(parent.size, dtype=np.int64)
+    root_to_depression[retained] = np.arange(1, retained.size + 1)
+    leaf_to_group = root_to_depression[roots]
     catchments = leaf_to_group[hierarchy.basin_labels]
     spill = np.full(retained.size + 1, np.inf, dtype=np.float64)
     group_edges = leaf_to_group[hierarchy.edge_basins]
@@ -232,8 +232,8 @@ def _map_basin_groups(
     for side in (0, 1):
         np.minimum.at(spill, group_edges[boundary, side], hierarchy.edge_spill_m[boundary])
     spill[0] = np.nan
-    group_sinks = np.concatenate((np.array([-1], dtype=np.int64), hierarchy.basin_sinks[retained]))
-    group_floors = np.concatenate((np.array([np.nan]), floors[retained]))
+    depression_sinks = np.concatenate((np.array([-1], dtype=np.int64), hierarchy.basin_sinks[retained]))
+    depression_sink_m = np.concatenate((np.array([np.nan]), sinks_m[retained]))
     heights = hierarchy.elevation
     height, width = heights.shape
     depressions = np.zeros(heights.shape, dtype=np.int64)
@@ -241,9 +241,9 @@ def _map_basin_groups(
     visited = np.zeros(heights.size, dtype=bool)
     flat_catchments = catchments.ravel()
     flat_heights = heights.ravel()
-    for group, sink in enumerate(group_sinks[1:], start=1):
+    for depression, sink in enumerate(depression_sinks[1:], start=1):
         queue = deque([int(sink)])
-        flat_labels[sink] = group
+        flat_labels[sink] = depression
         visited[sink] = True
         while queue:
             current = queue.popleft()
@@ -253,33 +253,33 @@ def _map_basin_groups(
                     neighbor = rr * width + cc
                     if (
                         not visited[neighbor]
-                        and flat_catchments[neighbor] == group
-                        and flat_heights[neighbor] <= spill[group]
+                        and flat_catchments[neighbor] == depression
+                        and flat_heights[neighbor] <= spill[depression]
                     ):
                         visited[neighbor] = True
-                        if flat_heights[neighbor] < spill[group]:
-                            flat_labels[neighbor] = group
+                        if flat_heights[neighbor] < spill[depression]:
+                            flat_labels[neighbor] = depression
                         queue.append(neighbor)
     depth = np.zeros(heights.shape, dtype=np.float64)
     wet = depressions > 0
     depth[wet] = spill[depressions[wet]] - heights[wet]
     depth[~np.isfinite(heights)] = np.nan
-    storage = np.bincount(
+    capacity = np.bincount(
         depressions[wet], weights=depth[wet] * pixel_area_m2,
-        minlength=group_sinks.size,
+        minlength=depression_sinks.size,
     ).astype(np.float64, copy=False)
-    storage[0] = np.nan
+    capacity[0] = np.nan
     return VolumeDepressionMapping(
-        catchments, depressions, depth, spill, group_floors, group_sinks, storage,
+        catchments, depressions, depth, spill, depression_sink_m, depression_sinks, capacity,
     )
 
 
 def find_spill_edges(
     hierarchy: DepressionHierarchy, mapping: VolumeDepressionMapping,
 ) -> NDArray[np.int64]:
-    """Return (last inside pixel, first outside pixel), indexed by group ID.
+    """Return (last inside pixel, first outside pixel), indexed by catchment ID.
 
-    Follow the retained bottom's connected pool through cells at or below its
+    Follow the cells connected to the retained sink at or below its
     spill level, including dry saddle cells. Choose the lexicographically first
     source/target pair when multiple boundary edges spill at the same level.
     Index 0 is unused; pixel indices are flattened in C order.
@@ -287,13 +287,13 @@ def find_spill_edges(
     heights = hierarchy.elevation.ravel()
     catchments = mapping.catchment_labels.ravel()
     height, width = hierarchy.elevation.shape
-    edges = np.full((mapping.sink_indices.size, 2), -1, dtype=np.int64)
-    if mapping.sink_indices.size == 1:
+    edges = np.full((mapping.sink_cells.size, 2), -1, dtype=np.int64)
+    if mapping.sink_cells.size == 1:
         return edges
     finite = np.isfinite(heights)
     visited = np.zeros(heights.size, dtype=bool)
-    for group, sink in enumerate(mapping.sink_indices[1:], start=1):
-        level = mapping.spill_elevation_m[group]
+    for depression, sink in enumerate(mapping.sink_cells[1:], start=1):
+        level = mapping.spill_level_m[depression]
         queue = deque([int(sink)])
         visited[sink] = True
         best: tuple[int, int] | None = None
@@ -305,7 +305,7 @@ def find_spill_edges(
             for rr in range(max(0, row - 1), min(height, row + 2)):
                 row_start = rr * width
                 for neighbor in range(row_start + left, row_start + right):
-                    if catchments[neighbor] == group:
+                    if catchments[neighbor] == depression:
                         if visited[neighbor] or not finite[neighbor] or heights[neighbor] > level:
                             continue
                         visited[neighbor] = True
@@ -315,6 +315,6 @@ def find_spill_edges(
                         if best is None or candidate < best:
                             best = candidate
         if best is None:
-            raise RuntimeError(f"No reachable spill edge for retained group {group}.")
-        edges[group] = best
+            raise RuntimeError(f"No reachable spill edge for retained depression {depression}.")
+        edges[depression] = best
     return edges

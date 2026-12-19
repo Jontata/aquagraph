@@ -207,7 +207,7 @@ class SurfaceMappingTests(unittest.TestCase):
         self.soil = self.layer([self.cells(0, 6, 0, 6)] * 2, soil_class=["A", "D"])
         inputs = LandscapeInputs(terrain, self.buildings, self.roads, soil=self.soil)
         with (
-            patch("aquagraph.preparation.landscape.build_depression_map_and_drainage") as build,
+            patch("aquagraph.preparation.landscape.build_depression_map_and_flow_paths") as build,
             self.assertRaisesRegex(ValueError, "overlap"),
         ):
             prepare_landscape(inputs)
@@ -227,7 +227,7 @@ class SurfaceAreaAggregationTests(unittest.TestCase):
         result = add_surface_areas(self.depressions, self.mapping, SOIL_LABELS)
         self.assertIs(result.catchment_labels, self.depressions.catchment_labels)
         self.assertIs(result.capacity_graph.leaf_labels, self.depressions.catchment_labels)
-        first, second = result.watersheds
+        first, second = result.catchments
         self.assertEqual(first.surface_areas.house_area_m2, 0.16)
         self.assertEqual(first.surface_areas.street_area_m2, 0.16)
         self.assertEqual(second.surface_areas.soil_areas_m2, {"C": 0.16})
@@ -236,31 +236,31 @@ class SurfaceAreaAggregationTests(unittest.TestCase):
         self.assertEqual(parent.house_area_m2, 0.16)
         self.assertEqual(parent.street_area_m2, 0.16)
         self.assertEqual(parent.soil_areas_m2, {"C": 0.16})
-        for watershed in result.watersheds:
+        for catchment in result.catchments:
             self.assertAlmostEqual(
-                watershed.surface_areas.total_area_m2, watershed.catchment_area_m2,
+                catchment.surface_areas.total_area_m2, catchment.catchment_area_m2,
             )
             self.assertIs(
-                watershed.surface_areas,
-                result.capacity_graph.node(watershed.watershed_id).surface_areas,
+                catchment.surface_areas,
+                result.capacity_graph.node(catchment.catchment_id).surface_areas,
             )
-        self.assertIsNone(self.depressions.watersheds[0].surface_areas)
+        self.assertIsNone(self.depressions.catchments[0].surface_areas)
         self.assertIsNone(self.depressions.capacity_graph.node(1).surface_areas)
         np.testing.assert_array_equal(self.mapping[1], [1, 2, 3, 6, 1])
 
     def test_unknown_ground_counts_toward_total_catchment_area(self):
         self.mapping[:] = 1
         result = add_surface_areas(self.depressions, self.mapping, SOIL_LABELS)
-        for watershed in result.watersheds:
+        for catchment in result.catchments:
             self.assertEqual(
-                watershed.surface_areas.unknown_area_m2, watershed.catchment_area_m2,
+                catchment.surface_areas.unknown_area_m2, catchment.catchment_area_m2,
             )
 
     def test_sewered_areas_are_subsets_and_parents_sum_children_without_soil_collision(self):
         mapping = self.mapping.astype(np.uint16)
         mapping[1, 1:4] = [SEWERED_HOUSE, SEWERED_STREET, 7]
         result = add_surface_areas(self.depressions, mapping, SOIL_LABELS)
-        first, second = result.watersheds
+        first, second = result.catchments
         self.assertEqual(first.surface_areas.sewered_house_area_m2, 0.16)
         self.assertEqual(first.surface_areas.sewered_street_area_m2, 0.16)
         self.assertEqual(second.surface_areas.soil_areas_m2, {"D": 0.16})
@@ -281,7 +281,7 @@ class SurfaceAreaAggregationTests(unittest.TestCase):
         mapping = self.mapping.astype(np.uint16)
         mapping[1, 1:4] = [PAVED, SEWERED_PAVED, 7]
         result = add_surface_areas(self.depressions, mapping, SOIL_LABELS)
-        first, second = result.watersheds
+        first, second = result.catchments
         self.assertAlmostEqual(first.surface_areas.paved_area_m2, 0.32)
         self.assertEqual(first.surface_areas.sewered_paved_area_m2, 0.16)
         self.assertEqual(first.surface_areas.house_area_m2, 0)
@@ -290,9 +290,9 @@ class SurfaceAreaAggregationTests(unittest.TestCase):
         parent = result.capacity_graph.node(3).surface_areas
         self.assertAlmostEqual(parent.paved_area_m2, 0.32)
         self.assertEqual(parent.sewered_paved_area_m2, 0.16)
-        for watershed in result.watersheds:
+        for catchment in result.catchments:
             self.assertAlmostEqual(
-                watershed.surface_areas.total_area_m2, watershed.catchment_area_m2,
+                catchment.surface_areas.total_area_m2, catchment.catchment_area_m2,
             )
 
     def test_shape_dtype_and_nodata_must_match_depressions(self):
@@ -315,12 +315,12 @@ class SurfaceAreaAggregationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "NoData"):
             add_surface_areas(depressions, np.ones((3, 3), dtype=np.uint8))
 
-    def test_no_qualifying_watersheds_is_supported(self):
+    def test_no_qualifying_catchments_is_supported(self):
         depressions = build_depression_map(
             np.ones((3, 3)), minimum_volume_m3=1, pixel_area_m2=0.16,
         )
         result = add_surface_areas(depressions, np.ones((3, 3), dtype=np.uint8))
-        self.assertEqual(result.watersheds, ())
+        self.assertEqual(result.catchments, ())
         self.assertEqual(result.capacity_graph.nodes, ())
 
 

@@ -202,7 +202,7 @@ class CatchmentRunoffTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"soil classes \['D'\]"):
             model.leaf_volumes_m3(graph, 52)
 
-    def test_invalid_area_and_rainfall_without_any_watersheds_still_raise(self):
+    def test_invalid_area_and_rainfall_without_any_catchments_still_raise(self):
         bad = replace(
             self.graph.nodes[0], surface_areas=SurfaceAreas(-1, 0, {}, 0),
         )

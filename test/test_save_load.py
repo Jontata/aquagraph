@@ -31,8 +31,8 @@ def assert_same_events(loaded, original):
             assert loaded.last_generated_volume_m3 == original.last_generated_volume_m3
             expected, actual = original.evaluate(rainfall, **kwargs), loaded.evaluate(rainfall, **kwargs)
             np.testing.assert_array_equal(actual.depths_m, expected.depths_m)
-            assert (actual.generated_m3, actual.captured_m3, actual.retained_m3, actual.exterior_m3) == (
-                expected.generated_m3, expected.captured_m3, expected.retained_m3, expected.exterior_m3,
+            assert (actual.generated_m3, actual.captured_m3, actual.ponded_m3, actual.outflow_m3) == (
+                expected.generated_m3, expected.captured_m3, expected.ponded_m3, expected.outflow_m3,
             )
 
 

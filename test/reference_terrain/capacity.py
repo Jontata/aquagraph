@@ -1,4 +1,4 @@
-"""Static binary pool capacities and error-bounded volume-to-level curves."""
+"""Static capacities of retained and merged depressions, with error-bounded level-volume curves."""
 
 import math
 from dataclasses import dataclass
@@ -47,9 +47,9 @@ class SurfaceAreas:
 
 @dataclass(frozen=True)
 class CapacityNode:
-    """A leaf or binary merged pool; parent 0 denotes exterior drainage.
+    """A leaf or binary merged depression; parent 0 denotes draining outside.
 
-    capacity_m3 includes child storage, rather than adding to it.
+    capacity_m3 includes child capacity, rather than adding to it.
     A parent's minimum_volume_m3 is its children's combined capacity.
     Merge and split levels are identical (minimum_level_m for a parent).
     """
@@ -69,7 +69,7 @@ class CapacityNode:
 
 
 @dataclass(frozen=True)
-class StorageCurve:
+class LevelVolumeCurve:
     """Views into shared samples; interpolation error is bounded in level."""
 
     volume_m3: NDArray[np.float64]
@@ -80,13 +80,13 @@ class StorageCurve:
             not np.isfinite(volume_m3)
             or volume_m3 < self.volume_m3[0] or volume_m3 > self.volume_m3[-1]
         ):
-            raise ValueError("Volume is outside this pool's storage-curve range.")
+            raise ValueError("Volume is outside this depression's level-volume curve.")
         return float(np.interp(volume_m3, self.volume_m3, self.level_m))
 
 
 @dataclass(frozen=True)
 class CapacityGraph:
-    """Node IDs are 1-based; leaves retain watershed IDs, 0 is an exterior sink."""
+    """Node IDs are 1-based; leaves retain catchment IDs, 0 is the outside."""
 
     nodes: tuple[CapacityNode, ...]
     connections: tuple[SpillConnection, ...]
@@ -103,10 +103,10 @@ class CapacityGraph:
             raise ValueError("Unknown capacity node ID.")
         return self.nodes[node_id - 1]
 
-    def storage_curve(self, node_id: int) -> StorageCurve:
+    def level_volume_curve(self, node_id: int) -> LevelVolumeCurve:
         self.node(node_id)
         start, stop = self.curve_offsets[node_id - 1:node_id + 1]
-        return StorageCurve(self.curve_volume_m3[start:stop], self.curve_level_m[start:stop])
+        return LevelVolumeCurve(self.curve_volume_m3[start:stop], self.curve_level_m[start:stop])
 
 
 def _compress_curve(
@@ -134,7 +134,7 @@ def _compress_curve(
     compressed_volume, compressed_level = volume[keep], level[keep]
     error = float(np.max(np.abs(np.interp(volume, compressed_volume, compressed_level) - level)))
     if error > 0.01:
-        raise RuntimeError("Storage-curve interpolation exceeded the 1 cm error bound.")
+        raise RuntimeError("Level-volume-curve interpolation exceeded the 1 cm error bound.")
     return compressed_volume, compressed_level, error
 
 
@@ -191,12 +191,12 @@ def build_capacity_graph(
     *,
     pixel_area_m2: float,
 ) -> CapacityGraph:
-    """Build over retained catchments, ignoring their sub-threshold pockets.
+    """Build over retained catchments, ignoring their small depressions.
 
-    Geometry within each retained catchment is treated as one simple pool.
+    Geometry within each retained catchment is treated as one simple depression.
     Exact saddle events remain unrounded. Equal-height multiway connections
     become deterministic binary nodes with zero operating-level range.
-    Exterior-connected components never become storage parents.
+    Components connected to the outside never become parents.
     """
     leaf_count = int(leaf_labels.max())
     connections = _boundary_connections(elevation, leaf_labels)
@@ -248,7 +248,7 @@ def build_capacity_graph(
             roots[rb] = ra
             component_node[ra] = node_id
     if any(root(index) != 0 for index in range(1, leaf_count + 1)):
-        raise RuntimeError("A capacity-graph component has no exterior outlet.")
+        raise RuntimeError("A capacity-graph component has no outlet to the outside.")
 
     positive = leaf_labels.ravel() > 0
     labels = leaf_labels.ravel()[positive]
@@ -290,7 +290,7 @@ def build_capacity_graph(
         volume = ((knots - reference) * count_sum[wet] - elevation_sum[wet]) * pixel_area_m2
         volume += baseline - volume[0]
         if not np.isfinite(volume).all() or np.any(np.diff(volume) <= 0):
-            raise RuntimeError("Invalid storage curve: volumes must be finite and strictly increasing.")
+            raise RuntimeError("Invalid level-volume curve: volumes must be finite and strictly increasing.")
         compressed_v, compressed_h, error = _compress_curve(volume, knots)
         curve_volumes.append(compressed_v)
         curve_levels.append(compressed_h)

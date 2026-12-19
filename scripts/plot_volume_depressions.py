@@ -1,4 +1,4 @@
-"""Compare minimum storage capacities of 0.1, 0.5, 1, 5, and 10 cubic metres."""
+"""Compare minimum depression capacities of 0.1, 0.5, 1, 5, and 10 cubic metres."""
 
 import argparse
 import csv
@@ -139,14 +139,14 @@ def plot_volume_comparison(
                 elevation=hierarchy.elevation,
                 basin_labels=hierarchy.basin_labels,
                 basin_sinks=hierarchy.basin_sinks,
-                basin_floor_m=hierarchy.basin_floor_m,
+                basin_sink_m=hierarchy.basin_sink_m,
                 edge_basins=hierarchy.edge_basins,
                 edge_spill_m=hierarchy.edge_spill_m,
                 node_children=hierarchy.node_children,
                 node_parent=hierarchy.node_parent,
                 node_merge_m=hierarchy.node_merge_m,
                 node_spill_m=hierarchy.node_spill_m,
-                node_floor_m=hierarchy.node_floor_m,
+                node_sink_m=hierarchy.node_sink_m,
                 transform=data["transform"], crs=data["crs"],
                 outside_elevation_m=np.array(-np.inf),
             )
@@ -155,7 +155,7 @@ def plot_volume_comparison(
                     hierarchy, minimum_volume_m3=threshold, pixel_area_m2=pixel_area,
                 )
                 suffix = f"volume_{threshold:g}m3".replace(".", "p")
-                count = result.sink_indices.size - 1
+                count = result.sink_cells.size - 1
                 spill_edges = find_spill_edges(hierarchy, result)
                 depression_area = float((result.depression_labels > 0).sum() * pixel_area)
                 catchment_area = float((result.catchment_labels > 0).sum() * pixel_area)
@@ -166,18 +166,18 @@ def plot_volume_comparison(
                     catchment_labels=result.catchment_labels,
                     depression_labels=result.depression_labels,
                     depth_at_spill_m=result.depth_at_spill_m,
-                    spill_elevation_m=result.spill_elevation_m,
-                    floor_elevation_m=result.floor_elevation_m,
-                    sink_indices=result.sink_indices,
+                    spill_level_m=result.spill_level_m,
+                    sink_elevation_m=result.sink_elevation_m,
+                    sink_cells=result.sink_cells,
                     spill_source_indices=spill_edges[:, 0],
                     spill_target_indices=spill_edges[:, 1],
                     transform=data["transform"], crs=data["crs"],
                     outside_elevation_m=np.array(-np.inf),
                     minimum_volume_m3=np.array(threshold),
                     pixel_area_m2=np.array(pixel_area),
-                    storage_volume_m3=result.storage_volume_m3,
+                    depression_capacity_m3=result.depression_capacity_m3,
                 )
-                palette = colors[result.sink_indices[1:]] if count else np.ones((1, 3))
+                palette = colors[result.sink_cells[1:]] if count else np.ones((1, 3))
                 cmap = ListedColormap(palette)
                 for kind_col, (kind, labels, area) in enumerate((
                     ("Depression footprint", result.depression_labels, depression_area),
@@ -205,7 +205,7 @@ def plot_volume_comparison(
                         )
                     if count:
                         rr, cc = np.unravel_index(
-                            result.sink_indices[1:], labels.shape,
+                            result.sink_cells[1:], labels.shape,
                         )
                         x, y = affine * (cc + 0.5, rr + 0.5)
                         axis.scatter(x, y, s=2, marker=".", color="black")
@@ -223,7 +223,7 @@ def plot_volume_comparison(
                             transform=axis.transAxes, ha="center",
                         )
                     axis.set(
-                        title=f"{name.replace('_', ' ').title()} | minimum {threshold:g} m3 | {count:,} groups\n"
+                        title=f"{name.replace('_', ' ').title()} | minimum {threshold:g} m3 | {count:,} retained depressions\n"
                               f"{kind}: {area:,.1f} m2",
                         xlim=extent[:2], ylim=extent[2:], aspect="equal",
                         xlabel="Easting (m)", ylabel="Northing (m)",
@@ -235,16 +235,16 @@ def plot_volume_comparison(
                     axis.tick_params(labelbottom=True, labelleft=True, labelsize=7)
                     axis.tick_params(axis="x", rotation=25)
                 print(
-                    f"{name} {threshold:g} m3: {count} groups; "
+                    f"{name} {threshold:g} m3: {count} retained depressions; "
                     f"depressions {depression_area:.2f} m2; catchments {catchment_area:.2f} m2",
                 )
         figure.supxlabel(
-            f"{surface['crs'].item()} | Matching colors identify the same retained bottom. "
-            "Black dots mark retained bottoms; dark outlines mark GeoDanmark buildings.\n"
-            "Red triangles: first spill points (last pixel inside each catchment; one per group).\n"
+            f"{surface['crs'].item()} | Matching colors identify the same retained sink. "
+            "Black dots mark retained sinks; dark outlines mark GeoDanmark buildings.\n"
+            "Red triangles: first spill points (last pixel inside each catchment; one per retained depression).\n"
             "GeoDanmark roads: solid gray edges and dashed orange centrelines.\n"
-            "Gray: dry/non-depression cells in footprint panels; outlet drainage in catchment panels. "
-            "Exterior drainage is group 0.\n"
+            "Gray: dry/non-depression cells in footprint panels; draining outside in catchment panels. "
+            "Draining outside is label 0.\n"
             "Footprints are connected filling-to-spill areas within each catchment, "
             "not a simultaneous rainfall simulation.",
             fontsize=12,

@@ -1,17 +1,17 @@
 """WaterSimulation's fill/spill/merge and capture on flat arrays, operation for operation, so every float matches.
 
-Node arrays are indexed by node ID; entry 0 stands for the exterior. Leaves are nodes 1 to leaf_count. Elements of leaf
+Node arrays are indexed by node ID; entry 0 stands for the outside. Leaves are nodes 1 to leaf_count. Elements of leaf
 L are element_offsets[L] to element_offsets[L + 1] - 1; an element passes what it does not keep to its destination
-(-1: the leaf's pool), and spill_entry[node] is the first element a node's spill passes (-1: none).
+(-1: the leaf's pond), and spill_entry[node] is the first element a node's spill passes (-1: none).
 """
 
 import numpy as np
 
 from . import kernel
 
-EXTERIOR = 0
+OUTSIDE_NODE = 0
 REPLAY_OK = 0
-NO_ACTIVE_POOL = 1
+NO_ACTIVE_DEPRESSION = 1
 SPILL_INTO_ITSELF = 2
 VOLUME_OFF_CURVE = 3
 
@@ -19,15 +19,15 @@ VOLUME_OFF_CURVE = 3
 @kernel
 def replay(
     parent, children, capacity, minimum, spill_target, spill_entry, element_offsets, destination,
-    leaf_volume, element_volume, remaining, incremental, active, spillover,
+    leaf_volume, element_volume, remaining, incremental, active, spill,
 ):
-    """Route one batch as WaterSimulation.add_water does; returns (exterior outflow, captured volume, status).
+    """Route one batch as WaterSimulation.add_water does; returns (outflow, captured volume, status).
 
     Per leaf in ascending ID, its elements pass element_volume on in element order, then leaf_volume plus what
-    reached the pool fills, merges and spills. remaining (element capacity left), incremental, active and spillover
-    are the state, updated in place; spillover accumulates the transfer across each node's spill connection.
+    reached the pond fills, merges and spills. remaining (element capacity left), incremental, active and spill
+    are the state, updated in place; spill accumulates the transfer across each node's spill connection.
     """
-    exterior = 0.0
+    outflow = 0.0
     captured = 0.0
     for leaf in range(1, leaf_volume.size):
         amount = leaf_volume[leaf]
@@ -37,9 +37,9 @@ def replay(
                 amount += passed
         position = leaf
         while amount > 0:
-            node = _active_pool(position, parent, active)
-            if node == EXTERIOR:
-                return exterior, captured, NO_ACTIVE_POOL
+            node = _active_depression(position, parent, active)
+            if node == OUTSIDE_NODE:
+                return outflow, captured, NO_ACTIVE_DEPRESSION
             available = capacity[node] - minimum[node] - incremental[node]
             if amount >= available:
                 incremental[node] = capacity[node] - minimum[node]
@@ -52,21 +52,21 @@ def replay(
                 break
             if merged != node:
                 continue
-            spillover[node] += amount
+            spill[node] += amount
             target = spill_target[node]
-            if target == EXTERIOR:
-                exterior += amount
+            if target == OUTSIDE_NODE:
+                outflow += amount
                 break
-            if _active_pool(target, parent, active) == node:
-                return exterior, captured, SPILL_INTO_ITSELF
+            if _active_depression(target, parent, active) == node:
+                return outflow, captured, SPILL_INTO_ITSELF
             amount, captured = _pass_elements(spill_entry[node], amount, destination, remaining, captured)
             position = target
-    return exterior, captured, REPLAY_OK
+    return outflow, captured, REPLAY_OK
 
 
 @kernel
 def _pass_elements(element, amount, destination, remaining, captured):
-    """(water left for the pool, captured) after each element of the chain from `element` keeps what fits."""
+    """(water left for the pond, captured) after each element of the chain from `element` keeps what fits."""
     while element >= 0 and amount > 0:
         taken = min(amount, remaining[element])
         remaining[element] -= taken
@@ -77,14 +77,14 @@ def _pass_elements(element, amount, destination, remaining, captured):
 
 
 @kernel
-def pool_levels(
+def pond_levels(
     leaves, parent, capacity, minimum, curve_offsets, curve_volume, curve_level, incremental, active, levels,
 ):
-    """levels[i] = the water level of the active pool holding leaves[i]; returns a status."""
+    """levels[i] = the pond level of the active depression holding leaves[i]; returns a status."""
     for index in range(leaves.size):
-        node = _active_pool(leaves[index], parent, active)
-        if node == EXTERIOR:
-            return NO_ACTIVE_POOL
+        node = _active_depression(leaves[index], parent, active)
+        if node == OUTSIDE_NODE:
+            return NO_ACTIVE_DEPRESSION
         # Re-adding the minimum to (capacity - minimum) can overshoot by an ULP.
         if incremental[node] == capacity[node] - minimum[node]:
             volume = capacity[node]
@@ -104,9 +104,9 @@ def observation_depths(
 ):
     """depths[output] = the largest max(level - ground, 0) of its (leaf, ground) pairs; returns a status.
 
-    levels receives the pool level of each observed leaf; pair_slots indexes observed_leaves, -1 for leaf 0 (dry).
+    levels receives the pond level of each observed leaf; pair_slots indexes observed_leaves, -1 for leaf 0 (dry).
     """
-    status = pool_levels(
+    status = pond_levels(
         observed_leaves, parent, capacity, minimum, curve_offsets, curve_volume, curve_level, incremental, active,
         levels,
     )
@@ -123,12 +123,12 @@ def observation_depths(
 
 
 @kernel
-def _active_pool(leaf, parent, active):
+def _active_depression(leaf, parent, active):
     node = leaf
     while not active[node]:
         node = parent[node]
-        if node == EXTERIOR:
-            return EXTERIOR
+        if node == OUTSIDE_NODE:
+            return OUTSIDE_NODE
     return node
 
 
@@ -140,7 +140,7 @@ def _is_full(node, capacity, minimum, incremental, active):
 @kernel
 def _merge_ready_parents(node, parent, children, capacity, minimum, incremental, active):
     """Activate parents whose two children are full, from node upwards; returns the topmost active node."""
-    while parent[node] != EXTERIOR:
+    while parent[node] != OUTSIDE_NODE:
         up = parent[node]
         first, second = children[up, 0], children[up, 1]
         if not (

@@ -1,6 +1,6 @@
 """The compiled replay (aquagraph.replay) against WaterSimulation, float for float, on random terrains.
 
-Terrains are smoothed, coarsely quantized noise, so pools merge, spill in chains and tie; some have NaN holes.
+Terrains are smoothed, coarsely quantized noise, so ponds merge, spill in chains and tie; some have NaN holes.
 Each case adds water in one to three batches to random subsets of leaves, from tiny volumes to floods.
 """
 
@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from aquagraph.rendering import leaf_water_levels
-from aquagraph.replay import PackedGraph, ReplayState, add_water, pool_levels
+from aquagraph.replay import PackedGraph, ReplayState, add_water, pond_levels
 from aquagraph.routing import WaterSimulation
 from aquagraph.terrain import build_depression_map
 
@@ -43,7 +43,7 @@ def random_batch(rng, graph):
 
 
 def stored_volumes(graph, incremental):
-    """NodeWaterState.stored_volume_m3 from incremental volumes, summed as WaterSimulation's snapshot does."""
+    """NodeWaterState.pond_volume_m3 from incremental volumes, summed as WaterSimulation's snapshot does."""
     volumes = incremental[1:].copy()
     for node in graph.nodes:
         if node.children is not None:
@@ -51,16 +51,16 @@ def stored_volumes(graph, incremental):
     return volumes
 
 
-def assert_state_matches(graph, packed, state, exterior, expected):
-    assert exterior == expected.exterior_outflow_m3
+def assert_state_matches(graph, packed, state, outflow, expected):
+    assert outflow == expected.outflow_m3
     np.testing.assert_array_equal(state.active[1:], [node.active for node in expected.nodes])
-    np.testing.assert_array_equal(state.spillover_m3[1:], [node.spillover_m3 for node in expected.nodes])
+    np.testing.assert_array_equal(state.spill_m3[1:], [node.spill_m3 for node in expected.nodes])
     np.testing.assert_array_equal(
-        stored_volumes(graph, state.incremental_m3), [node.stored_volume_m3 for node in expected.nodes],
+        stored_volumes(graph, state.incremental_m3), [node.pond_volume_m3 for node in expected.nodes],
     )
-    assert math.fsum(state.incremental_m3) == expected.retained_volume_m3
+    assert math.fsum(state.incremental_m3) == expected.ponded_volume_m3
     leaves = np.arange(1, graph.leaf_count + 1)
-    np.testing.assert_array_equal(pool_levels(packed, state, leaves), leaf_water_levels(expected)[1:])
+    np.testing.assert_array_equal(pond_levels(packed, state, leaves), leaf_water_levels(expected)[1:])
 
 
 @pytest.fixture(scope="module")
@@ -86,20 +86,20 @@ def test_replay_matches_water_simulation_batch_by_batch(cases):
         simulation = WaterSimulation(graph)
         for batch in batches:
             expected = simulation.add_water({leaf: batch[leaf] for leaf in range(1, graph.leaf_count + 1)})
-            exterior, captured = add_water(packed, state, batch)
+            outflow, captured = add_water(packed, state, batch)
             assert captured == 0
             try:
-                assert_state_matches(graph, packed, state, exterior, expected)
+                assert_state_matches(graph, packed, state, outflow, expected)
             except AssertionError as error:
                 raise AssertionError(f"case {index}") from error
 
 
-def test_dry_state_levels_are_the_pool_floors(cases):
+def test_dry_state_levels_are_the_depression_sinks(cases):
     graph, _ = cases[0]
     packed = PackedGraph.of(graph)
     leaves = np.arange(1, graph.leaf_count + 1)
     np.testing.assert_array_equal(
-        pool_levels(packed, ReplayState.dry(packed), leaves),
+        pond_levels(packed, ReplayState.dry(packed), leaves),
         leaf_water_levels(WaterSimulation(graph).snapshot())[1:],
     )
 
@@ -124,7 +124,7 @@ def test_invalid_input_is_rejected_before_changing_state(volumes):
     np.testing.assert_array_equal(state.incremental_m3, before)
     for leaves in ([0], [graph.leaf_count + 1]):
         with pytest.raises(ValueError):
-            pool_levels(packed, state, leaves)
+            pond_levels(packed, state, leaves)
 
 
 def test_replay_with_capture_elements_matches_the_reference():
@@ -153,8 +153,8 @@ def test_replay_with_capture_elements_matches_the_reference():
             expected = simulation.add_water(
                 {leaf: leaf_volumes[leaf] for leaf in range(1, graph.leaf_count + 1)}, element_volumes,
             )
-            exterior, captured = add_water(packed, state, leaf_volumes, element_volumes)
+            outflow, captured = add_water(packed, state, leaf_volumes, element_volumes)
             assert captured == expected.captured_volume_m3, f"case {checked}"
             np.testing.assert_array_equal(capacities - state.remaining_m3, simulation.element_captured_m3)
-            assert_state_matches(graph, packed, state, exterior, expected)
+            assert_state_matches(graph, packed, state, outflow, expected)
         checked += 1

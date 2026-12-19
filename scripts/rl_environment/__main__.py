@@ -20,7 +20,7 @@ from pathlib import Path
 from districts import district_of_roads
 from environment import InterventionEnvironment
 from episodes import run_episodes
-from flood_model import engine_manifest, load_engine, prepare_engine, road_watersheds, save_engine
+from flood_model import engine_manifest, load_engine, prepare_engine, road_catchments, save_engine
 from landscape import TOWN_CENTRE, focus_roads, load_inputs, observation_points
 from timing import Timings
 
@@ -74,7 +74,7 @@ def main():
                 save_engine(engine, args.save_engine, manifest)
     with timings("districts"):
         road_districts, district_count = district_of_roads(
-            engine.capacity_graph, road_watersheds(engine, len(roads)), args.district_ha * 1e4,
+            engine.capacity_graph, road_catchments(engine, len(roads)), args.district_ha * 1e4,
         )
     print(json.dumps({
         "dem": args.dem.name, "roads": len(roads), "points": len(points), "districts": district_count,

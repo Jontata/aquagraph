@@ -1,4 +1,4 @@
-"""Districts of scripts/rl_environment: watersheds gathered downstream until they reach the minimum area."""
+"""Districts of scripts/rl_environment: catchments gathered downstream until they reach the minimum area."""
 
 import sys
 from pathlib import Path
@@ -18,7 +18,7 @@ def node(node_id, parent_id=0, children=None, spill_target=0, area=0.0):
     )
 
 
-def test_watersheds_gather_through_merges_and_spills_until_the_minimum_area():
+def test_catchments_gather_through_merges_and_spills_until_the_minimum_area():
     # Leaves 1 and 2 merge into root 4, which spills into leaf 3; leaf 3 drains outside.
     graph = SimpleNamespace(leaf_count=3, nodes=[
         node(1, parent_id=4, area=4), node(2, parent_id=4, area=4), node(3, area=10),

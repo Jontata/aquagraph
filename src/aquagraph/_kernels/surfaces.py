@@ -1,4 +1,4 @@
-"""Cell counts per watershed label and surface class."""
+"""Cell counts per catchment label and surface class."""
 
 import numpy as np
 

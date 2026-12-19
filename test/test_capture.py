@@ -1,8 +1,8 @@
 """Capture sites: what the compile maps, and the reference behaviour of capture elements in WaterSimulation.
 
 Unknown ground has CN 100, so with pixel_area 1 every cell generates rainfall_mm / 1000 m3. The corridor terrain
-has an upstream pool U (leaf 1, cols 1-3, 8 m3) that spills at 6 m into leaf D (cols 4-9) at cell (1, 4); site F
-sits on (1, 6) and site G on (1, 8), so F takes cols 4-6 and U's spill, and G takes cols 7-8 and F's overflow.
+has an upstream depression U (leaf 1, cols 1-3, 8 m3) that spills at 6 m into leaf D (cols 4-9) at cell (1, 4); site F
+sits on (1, 6) and site G on (1, 8), so F takes cols 4-6 and U's spill, and G takes cols 7-8 and F's passed-on runoff.
 """
 
 from dataclasses import replace
@@ -21,11 +21,11 @@ from aquagraph.preparation.surfaces import PAVED, SEWERED_PAVED, add_surface_are
 from aquagraph.rendering import leaf_water_levels
 from aquagraph.routing import WaterSimulation
 from aquagraph.runoff import curve_number_runoff_mm
-from aquagraph.terrain import build_depression_map_and_drainage
+from aquagraph.terrain import build_depression_map_and_flow_paths
 
 TRANSFORM = Affine.translation(500000, 6300000) * Affine.scale(1, -1)
 CORRIDOR = [[9] * 11, [9, 1, 3, 6, 5, 4, 3, 2, 1, 0, 9], [9] * 11]
-POOL_U, LEAF_D = 1, 2
+LEAF_U, LEAF_D = 1, 2
 STORM_MM = 10_000  # 10 m3 per cell: U gets 30 m3, keeps 8 and spills 22 into F's path
 
 
@@ -41,12 +41,12 @@ def prepared(elevation, classes=None, minimum_volume_m3=0.5):
     elevation = np.asarray(elevation, dtype=float)
     if classes is None:
         classes = np.where(np.isfinite(elevation), 1, 0).astype(np.uint16)
-    depressions, drainage = build_depression_map_and_drainage(
+    depressions, flow_paths = build_depression_map_and_flow_paths(
         elevation, minimum_volume_m3=minimum_volume_m3, pixel_area_m2=1,
     )
     return SimpleNamespace(
         depression_map=add_surface_areas(depressions, classes), transform=TRANSFORM, crs="EPSG:25832",
-        source_shape=elevation.shape, surface_mapping=classes, drainage=drainage,
+        source_shape=elevation.shape, surface_mapping=classes, flow_paths=flow_paths,
     )
 
 
@@ -79,7 +79,7 @@ def reference(model, rainfall_mm, flow_through_m3, footprint_m3=None):
 def test_corridor_compile_maps_upstream_cells_spill_entry_and_destination():
     sites = corridor_engine().capture_sites
     graph = corridor_engine().capacity_graph
-    assert (graph.leaf_count, graph.nodes[POOL_U - 1].spill_target_leaf_id) == (2, LEAF_D)
+    assert (graph.leaf_count, graph.nodes[LEAF_U - 1].spill_target_leaf_id) == (2, LEAF_D)
     f, g = 0, 1
     np.testing.assert_array_equal(sites.element_sites, [0, 1])
     np.testing.assert_array_equal(sites.elements.leaf_ids, [LEAF_D, LEAF_D])
@@ -87,12 +87,12 @@ def test_corridor_compile_maps_upstream_cells_spill_entry_and_destination():
     np.testing.assert_array_equal(sites.footprint_areas_m2.sum(axis=1), [1, 1])
     np.testing.assert_array_equal(sites.direct_areas_m2.sum(axis=1), [0, 3, 1])
     np.testing.assert_array_equal(sites.elements.destinations, [g, -1])
-    assert sites.elements.spill_entries[POOL_U] == f
+    assert sites.elements.spill_entries[LEAF_U] == f
     np.testing.assert_array_equal(sites.capacity_weights, [1, 1])
 
 
 def test_paths_continue_through_absorbed_micro_pits():
-    # The pit at (1, 2) stores 0.5 m3 below its 3.5 m saddle, less than the 1 m3 threshold, so it is absorbed
+    # The small depression at (1, 2) stores 0.5 m3 below its 3.5 m saddle, less than the 1 m3 threshold, so it is absorbed
     # and its water spills on toward the site at (1, 5).
     elevation = [[9] * 9, [9, 4, 3, 3.5, 2, 1.5, 1, 0, 9], [9] * 9]
     model = engine(prepared(elevation, minimum_volume_m3=1), capture_sites=frame([cells(5, 1, 6, 2)]))
@@ -124,19 +124,19 @@ def test_an_element_keeps_at_most_its_capacity_and_its_inflow(capacity):
 def test_an_inactive_element_passes_its_full_inflow_on():
     model = corridor_engine(observations=frame([cells(col, 1, col + 1, 2) for col in range(1, 10)]))
     without = model.simulate(STORM_MM)
-    retained, exterior = model.last_simulation.retained_volume_m3, model.last_simulation.exterior_outflow_m3
+    ponded, outflow = model.last_simulation.ponded_volume_m3, model.last_simulation.outflow_m3
     np.testing.assert_allclose(model.simulate(STORM_MM, flow_through_m3=[0.0, 0.0]), without, rtol=1e-12)
     assert model.last_captured_volume_m3 == 0
-    assert model.last_simulation.retained_volume_m3 == pytest.approx(retained, rel=1e-12)
-    assert model.last_simulation.exterior_outflow_m3 == pytest.approx(exterior, rel=1e-12, abs=1e-12)
+    assert model.last_simulation.ponded_volume_m3 == pytest.approx(ponded, rel=1e-12)
+    assert model.last_simulation.outflow_m3 == pytest.approx(outflow, rel=1e-12, abs=1e-12)
 
 
-def test_the_downstream_element_receives_the_upstream_overflow_plus_its_own_inflow():
+def test_the_downstream_element_receives_the_upstream_passed_on_runoff_plus_its_own_inflow():
     for f_capacity, g_capacity in ((40.0, 20.0), (40.0, 100.0), (60.0, 1.0)):
         simulation, _ = reference(corridor_engine(), STORM_MM, [f_capacity, g_capacity])
-        overflow = max(52 - f_capacity, 0)
+        passed_on = max(52 - f_capacity, 0)
         np.testing.assert_allclose(
-            simulation.element_captured_m3, [min(f_capacity, 52), min(g_capacity, overflow + 20)], atol=1e-12,
+            simulation.element_captured_m3, [min(f_capacity, 52), min(g_capacity, passed_on + 20)], atol=1e-12,
         )
 
 
@@ -144,7 +144,7 @@ def test_flow_through_takes_spill_water_but_footprint_only_its_own_rain():
     model = corridor_engine()
     sites = model.capture_sites
     simulation = WaterSimulation(model.capacity_graph, sites.elements, [100.0, 0.0])
-    simulation.add_water({POOL_U: 20.0})  # 8 stays in U, 12 spills over F
+    simulation.add_water({LEAF_U: 20.0})  # 8 stays in U, 12 spills over F
     np.testing.assert_allclose(simulation.element_captured_m3, [12, 0])
     model.simulate(STORM_MM, footprint_m3=[1000.0, 0.0])
     assert model.last_captured_volume_m3 == pytest.approx(10)  # rain on F's one cell, not the 22 m3 spill
@@ -152,7 +152,7 @@ def test_flow_through_takes_spill_water_but_footprint_only_its_own_rain():
     assert model.last_captured_volume_m3 == pytest.approx(52)
 
 
-def test_footprint_overflow_passes_flow_through_elements_downstream():
+def test_footprint_passes_runoff_on_to_flow_through_elements_downstream():
     model = corridor_engine()
     model.simulate(STORM_MM, flow_through_m3=[0.0, 100.0], footprint_m3=[4.0, 0.0])
     assert model.last_captured_volume_m3 == pytest.approx(4 + (52 - 4) + 20)
@@ -197,7 +197,7 @@ def test_random_layouts_conserve_water_and_respect_capacities(random_cases):
         model.simulate(rainfall, flow_through_m3=flow_through, footprint_m3=footprint)
         result = model.last_simulation
         assert model.last_generated_volume_m3 == pytest.approx(
-            model.last_captured_volume_m3 + result.retained_volume_m3 + result.exterior_outflow_m3, rel=1e-9,
+            model.last_captured_volume_m3 + result.ponded_volume_m3 + result.outflow_m3, rel=1e-9,
         ), f"case {index}"
         simulation, _ = reference(model, rainfall, flow_through, footprint)
         sites = model.capture_sites
@@ -236,22 +236,22 @@ def test_permuting_arrival_order_gives_the_same_final_state_apart_from_sibling_e
             apart.element_captured_m3, together.element_captured_m3, atol=1e-9, err_msg=f"case {index}",
         )
         np.testing.assert_allclose(leaf_water_levels(result), leaf_water_levels(expected), atol=1e-9)
-        assert result.retained_volume_m3 == pytest.approx(expected.retained_volume_m3, rel=1e-9, abs=1e-9)
-        assert result.cumulative_exterior_outflow_m3 == pytest.approx(
-            expected.cumulative_exterior_outflow_m3, rel=1e-9, abs=1e-9,
+        assert result.ponded_volume_m3 == pytest.approx(expected.ponded_volume_m3, rel=1e-9, abs=1e-9)
+        assert result.cumulative_outflow_m3 == pytest.approx(
+            expected.cumulative_outflow_m3, rel=1e-9, abs=1e-9,
         ), f"case {index}"
 
 
 def test_a_spill_between_merging_siblings_passes_the_elements_of_the_sibling_that_fills_last():
-    """U and D merge at 6 m. If U fills first its overflow crosses F; if D fills first, D spills into U."""
+    """U and D merge at 6 m. If U fills first its spill crosses F; if D fills first, D spills into U."""
     model = corridor_engine()
     graph, sites = model.capacity_graph, model.capture_sites
     first_u = WaterSimulation(graph, sites.elements, [100.0, 0.0])
-    first_u.add_water({POOL_U: 20.0})
+    first_u.add_water({LEAF_U: 20.0})
     first_u.add_water({LEAF_D: 40.0})
     first_d = WaterSimulation(graph, sites.elements, [100.0, 0.0])
     first_d.add_water({LEAF_D: 40.0})
-    last = first_d.add_water({POOL_U: 20.0})
+    last = first_d.add_water({LEAF_U: 20.0})
     np.testing.assert_allclose(first_u.element_captured_m3, [12, 0])
     np.testing.assert_allclose(first_d.element_captured_m3, [0, 0])
     assert last.nodes[2].active  # merged either way
@@ -279,7 +279,7 @@ def test_footprint_capture_of_road_runoff_by_sewer_class_up_to_capacity():
         assert model.last_captured_volume_m3 == pytest.approx(expected)
         state = model.last_simulation
         assert state.added_volume_m3 == pytest.approx(generated - expected)
-        assert generated == pytest.approx(expected + state.retained_volume_m3 + state.exterior_outflow_m3)
+        assert generated == pytest.approx(expected + state.ponded_volume_m3 + state.outflow_m3)
     assert model.last_captured_volume_m3 == pytest.approx(road_runoff)
     assert model.last_simulation.added_volume_m3 > 0  # Surrounding/roof runoff survives.
     model.simulate(0, footprint_m3=[100])
@@ -328,7 +328,7 @@ def test_overlapping_sites_cannot_capture_the_same_water_twice():
     assert single.last_captured_volume_m3 == double.last_captured_volume_m3
 
 
-def test_capacity_is_split_across_watersheds_and_unmapped_area_not_reassigned():
+def test_capacity_is_split_across_catchments_and_unmapped_area_not_reassigned():
     model = engine(
         road_landscape(classes=np.full((3, 7), 3, dtype=np.uint16)),
         capture_sites=frame([cells(1, 1, 6, 2)], surface_area=[10.0]),

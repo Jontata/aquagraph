@@ -1,9 +1,9 @@
-"""Static catchments, depressions and pool capacities."""
+"""Static catchments, depressions and depression capacities."""
 
-from .capacity import CapacityGraph, CapacityNode, SpillConnection, StorageCurve, SurfaceAreas
-from .depressions import DepressionMap, Drainage, Watershed, build_depression_map, build_depression_map_and_drainage
+from .capacity import CapacityGraph, CapacityNode, SpillConnection, LevelVolumeCurve, SurfaceAreas
+from .depressions import DepressionMap, FlowPaths, Catchment, build_depression_map, build_depression_map_and_flow_paths
 
 __all__ = [
-    "DepressionMap", "Drainage", "Watershed", "build_depression_map", "build_depression_map_and_drainage",
-    "CapacityGraph", "CapacityNode", "SpillConnection", "StorageCurve", "SurfaceAreas",
+    "DepressionMap", "FlowPaths", "Catchment", "build_depression_map", "build_depression_map_and_flow_paths",
+    "CapacityGraph", "CapacityNode", "SpillConnection", "LevelVolumeCurve", "SurfaceAreas",
 ]

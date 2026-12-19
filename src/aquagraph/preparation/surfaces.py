@@ -128,7 +128,7 @@ def add_surface_areas(
 
     soil_labels names the soil codes in order (see soil_classes).
 
-    Return a new map sharing its existing geometry. Each leaf watershed and
+    Return a new map sharing its existing geometry. Each leaf catchment and
     its capacity node share one SurfaceAreas record; parent areas sum their
     direct children, so callers must not sum parents and descendants together.
     The supplied map and raster are not modified.
@@ -174,9 +174,9 @@ def add_surface_areas(
         )
     return replace(
         depressions,
-        watersheds=tuple(
-            replace(watershed, surface_areas=areas[watershed.watershed_id])
-            for watershed in depressions.watersheds
+        catchments=tuple(
+            replace(catchment, surface_areas=areas[catchment.catchment_id])
+            for catchment in depressions.catchments
         ),
         capacity_graph=replace(
             graph, nodes=tuple(

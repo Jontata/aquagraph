@@ -20,21 +20,21 @@ RUNOFF_CACHE_SIZE = 64  # rainfall depths; the RL environment draws 40
 class Evaluation:
     """One event: the deepest water per observation and its volumes in m3.
 
-    generated = captured + retained + exterior; captured counts footprint and flow-through capture.
+    generated = captured + ponded + outflow; captured counts footprint and flow-through capture.
     """
 
     depths_m: NDArray[np.float32] | NDArray[np.float16]
     generated_m3: float
     captured_m3: float
-    retained_m3: float
-    exterior_m3: float
+    ponded_m3: float
+    outflow_m3: float
 
 
 class LayoutEvaluator:
     """Runs events on packed arrays with reusable buffers, so one evaluator must not run from two threads at once.
 
     Runoff is cached for up to RUNOFF_CACHE_SIZE rainfall depths, dropping the oldest.
-    Pools fill, spill and merge exactly as in WaterSimulation (same order, same floats); no per-node snapshots or
+    Ponds fill, spill and merge exactly as in WaterSimulation (same order, same floats); no per-node snapshots or
     rasters are built.
     """
 
@@ -94,10 +94,10 @@ class LayoutEvaluator:
             direct, entering, footprint_captured = self.sites.inflows(runoff, footprint)
             capacities = flow_through[self.sites.element_sites] * self.sites.capacity_weights
         self.state.reset(self.packed, capacities)
-        exterior, captured = add_water(self.packed, self.state, direct, entering)
+        outflow, captured = add_water(self.packed, self.state, direct, entering)
         captured += footprint_captured.sum()
-        retained = float(self.state.incremental_m3.sum())
-        if not math.isclose(captured + retained + exterior, generated, rel_tol=1e-9, abs_tol=1e-9):
+        ponded = float(self.state.incremental_m3.sum())
+        if not math.isclose(captured + ponded + outflow, generated, rel_tol=1e-9, abs_tol=1e-9):
             raise RuntimeError("Water-volume accounting failed to conserve mass.")
         packed = self.packed
         check_status(kernels.observation_depths(
@@ -107,4 +107,4 @@ class LayoutEvaluator:
         ))
         with np.errstate(over="raise"):
             depths = self._depths.astype(self.depth_dtype)
-        return Evaluation(depths, generated, float(captured), retained, float(exterior))
+        return Evaluation(depths, generated, float(captured), ponded, float(outflow))

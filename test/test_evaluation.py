@@ -26,10 +26,10 @@ def test_without_capacities_evaluate_equals_simulate(sites):
         with patch("aquagraph.model.render_depths", side_effect=AssertionError("No raster rendering")):
             result = model.evaluate(rainfall)
         np.testing.assert_array_equal(result.depths_m, expected)
-        assert result.exterior_m3 == model.last_simulation.exterior_outflow_m3
+        assert result.outflow_m3 == model.last_simulation.outflow_m3
         assert result.generated_m3 == model.last_generated_volume_m3
         assert result.captured_m3 == 0
-        assert result.retained_m3 == pytest.approx(model.last_simulation.retained_volume_m3, rel=1e-12, abs=1e-12)
+        assert result.ponded_m3 == pytest.approx(model.last_simulation.ponded_volume_m3, rel=1e-12, abs=1e-12)
 
 
 def test_capture_layouts_evaluate_as_simulate_does():
@@ -49,13 +49,13 @@ def test_capture_layouts_evaluate_as_simulate_does():
             expected = model.simulate(rainfall, flow_through_m3=flow_through, footprint_m3=footprint)
             result = model.evaluate(rainfall, flow_through_m3=flow_through, footprint_m3=footprint)
             np.testing.assert_array_equal(result.depths_m, expected, err_msg=f"case {checked}")
-            assert result.exterior_m3 == model.last_simulation.exterior_outflow_m3
+            assert result.outflow_m3 == model.last_simulation.outflow_m3
             assert result.captured_m3 == pytest.approx(model.last_captured_volume_m3, rel=1e-12, abs=1e-12)
-            assert result.retained_m3 == pytest.approx(
-                model.last_simulation.retained_volume_m3, rel=1e-12, abs=1e-12,
+            assert result.ponded_m3 == pytest.approx(
+                model.last_simulation.ponded_volume_m3, rel=1e-12, abs=1e-12,
             )
             assert result.generated_m3 == pytest.approx(
-                result.captured_m3 + result.retained_m3 + result.exterior_m3, rel=1e-9,
+                result.captured_m3 + result.ponded_m3 + result.outflow_m3, rel=1e-9,
             )
         checked += 1
 
@@ -67,8 +67,8 @@ def test_corridor_capture_and_reuse_across_calls():
     assert model.evaluate(STORM_MM).captured_m3 == 0  # each call starts dry, with empty elements
     again = model.evaluate(STORM_MM, flow_through_m3=[40.0, 20.0])
     np.testing.assert_array_equal(again.depths_m, first.depths_m)
-    assert (again.captured_m3, again.retained_m3, again.exterior_m3) == (
-        first.captured_m3, first.retained_m3, first.exterior_m3,
+    assert (again.captured_m3, again.ponded_m3, again.outflow_m3) == (
+        first.captured_m3, first.ponded_m3, first.outflow_m3,
     )
 
 
@@ -78,7 +78,7 @@ def test_float16_depths_and_no_observations():
     assert half.depths_m.dtype == np.float16
     np.testing.assert_array_equal(half.depths_m, observed(data).evaluate(2000).depths_m.astype(np.float16))
     bare = engine(data).evaluate(2000)
-    assert bare.depths_m.shape == (0,) and bare.retained_m3 > 0
+    assert bare.depths_m.shape == (0,) and bare.ponded_m3 > 0
 
 
 def test_capacities_need_sites_and_are_validated():

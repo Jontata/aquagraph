@@ -1,7 +1,7 @@
 # Aquagraph
 
 Aquagraph is a standalone, terrain-based rainfall flood model. It prepares a
-watershed graph once, then estimates peak surface-water depths for independent
+depression graph once, then estimates peak surface-water depths for independent
 rainfall events. It needs geospatial inputs and Python libraries, not another
 application.
 
@@ -14,25 +14,25 @@ builds it from bare-ground terrain, with surface elevations inside building
 footprints as roof obstacles, then burns GeoDanmark `dhmlinje`
 hydrological-correction lines into it. Interpolated line elevations open paths
 through embankments with unlimited culvert capacity.
-Eight-neighbour downhill routing groups cells draining to the same depression.
+Eight-neighbour downhill routing assigns each cell to the basin of the sink it drains to.
 Equal-height plateaus are routed together without changing their elevations.
 
-Depressions form a fill/spill/merge hierarchy with elevation-volume storage
-curves. Water fills a depression, spills across its saddle, and joins a shared
-pool when neighbouring depressions fill. Small depressions below the configured
+Depressions form a fill/spill/merge hierarchy with level-volume curves.
+Water fills a depression, spills across its saddle, and joins a merged pond
+when neighbouring depressions fill. Small depressions below the configured
 volume threshold are simplified out of the hierarchy. The curve-number runoff
-model accounts for their storage through initial abstraction.
+model accounts for their capacity through initial abstraction.
 
-### Runoff belongs to the contributing watershed
+### Runoff belongs to the contributing catchment
 
 Preprocessing classifies roofs, streets, other paved ground and soil, keeping surface areas for each
-watershed. Curve-number runoff converts rainfall in millimetres into local
+catchment. Curve-number runoff converts rainfall in millimetres into local
 volumes, with separate assumptions for sewered roofs, streets and paved ground. Sewer status
 changes runoff generation; it is not a hydraulic sewer-network simulation.
 
 Each event starts dry. Runoff is routed through the depression graph, passing
 any capture elements on its way. Water leaving open domain boundaries is
-recorded as exterior outflow.
+recorded as outflow.
 
 ### Observe assets without retaining a full-area raster
 
@@ -40,13 +40,13 @@ Optional point or polygon observations are registered during initialization.
 Points observe their raster cells. Polygons observe ground-cell centres,
 excluding roofs, and return the maximum depth in each region.
 
-Queries are compressed to watershed IDs and minimum ground elevations. At
-runtime they use the active pool levels, including merged pools. This preserves
-the region's maximum depth under the pool model without revisiting its cells.
+Queries are compressed to catchment IDs and minimum ground elevations. At
+runtime they use the pond levels, including merged ponds. This preserves
+the region's maximum depth under the pond model without revisiting its cells.
 Aquagraph does not attach damage functions or asset-specific meaning to queries.
 
 With observations and `retain_raster=False`, the engine releases full-area
-grids after preprocessing. Storms then use only the graph, storage curves and
+grids after preprocessing. Storms then use only the graph, level-volume curves and
 sparse observation/intervention mappings. Preprocessing still needs raster-sized
 memory, but it runs once: a graph-only engine can be saved and loaded (below).
 
@@ -56,36 +56,36 @@ data is optional, not a requirement for repeated simulations.
 ### Interventions capture water where it crosses them
 
 Optional capture sites are polygons registered during initialization, such as
-road surfaces. A site's cells are the non-roof cells of retained watersheds
+road surfaces. A site's cells are the non-roof cells of retained catchments
 under it; where sites overlap, the first one owns the cell. A site has one
-capture element per watershed it covers, holding a share of the site's
+capture element per catchment it covers, holding a share of the site's
 capacities in proportion to its mapped area (or to a larger nominal
 `surface_area`, leaving the rest unused). A storm takes two capacities per site
 in cubic metres:
 
 - **Flow-through** (planters, soakaways, tanks along a road): an element keeps
   the water crossing its cells up to its capacity: rain on them, runoff from
-  cells upstream, spill from upstream pools entering its watershed, and the
-  overflow of elements upstream. The rest flows on to the next element or to
-  the watershed's pool.
-- **Footprint** (permeable pavement): a storage depth over the site's own cells
+  cells upstream, spill from upstream ponds entering its catchment, and the
+  runoff passed on by elements upstream. The rest flows on to the next element or to
+  the catchment's pond.
+- **Footprint** (permeable pavement): a capacity depth over the site's own cells
   (capacity over mapped area) keeps runoff generated there before it flows on.
 
 Paths follow the eight-neighbour flow directions and continue through the
-sub-threshold depressions that preparation absorbed, over their spill saddles,
+small depressions that preparation absorbed, over their spill saddles,
 so an element sees its whole upstream area. Elements are lumped: an element's
-overflow leaves at its cell with the largest upstream area. An element keeps
-capturing when a pond rises over it. Capture storage starts empty for every
+passed-on runoff leaves at its cell with the largest upstream area. An element keeps
+capturing when a pond rises over it. Capture elements start empty for every
 event and does not release water during it. The caller supplies current
 capacities; action choices, costs and ageing belong outside the flood engine.
 
 Event accounting follows:
 
 ```text
-generated runoff = captured water + retained water + exterior outflow
+generated runoff = captured water + ponded water + outflow
 ```
 
-Retained water is the volume stored in pools.
+Ponded water is the volume in ponds.
 
 ## Python API
 
@@ -132,7 +132,7 @@ metres, then supply `flow_through_m3` and/or `footprint_m3` (one per site) to
 For many layouts on one engine, such as reinforcement-learning steps,
 `engine.evaluate(rainfall_mm, flow_through_m3=..., footprint_m3=...)` runs the
 same event on a compiled replay of the graph. It returns the deepest water per
-observation and the generated, captured, retained and exterior volumes, without
+observation and the generated, captured, ponded and outflow volumes, without
 rasters or per-node snapshots, and caches runoff per rainfall depth.
 
 `engine.save(path)` writes a graph-only engine to a file and
@@ -157,8 +157,8 @@ dry. Raster output uses metres, zero for valid dry cells and NaN for NoData.
 ## Scope and limitations
 
 This is a volume-based approximation of peak flooding, not a time-stepped
-hydrodynamic model. It does not calculate velocities, travel times, pond
-drainage, storage release or pipe hydraulics. Rainfall amount is supplied by the
+hydrodynamic model. It does not calculate velocities, travel times, ponds
+emptying or pipe hydraulics. Rainfall amount is supplied by the
 caller; event probabilities and return periods are outside the model.
 
 Choose a domain covering observations, intervention surfaces and relevant

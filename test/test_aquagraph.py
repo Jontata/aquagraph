@@ -67,13 +67,13 @@ class AquagraphInitializationTests(unittest.TestCase):
         self.assertEqual(engine.pixel_area_m2, 0.25)
         self.assertEqual(engine.transform, self.transform)
         self.assertEqual(engine.crs.to_epsg(), 25832)
-        self.assertEqual(len(engine.depression_map.watersheds), 1)
-        self.assertEqual(engine.depression_map.watersheds[0].storage_volume_m3, 12.5)
-        watershed = engine.depression_map.watersheds[0]
-        self.assertAlmostEqual(watershed.surface_areas.total_area_m2, watershed.catchment_area_m2)
+        self.assertEqual(len(engine.depression_map.catchments), 1)
+        self.assertEqual(engine.depression_map.catchments[0].depression_capacity_m3, 12.5)
+        catchment = engine.depression_map.catchments[0]
+        self.assertAlmostEqual(catchment.surface_areas.total_area_m2, catchment.catchment_area_m2)
         self.assertIs(
-            watershed.surface_areas,
-            engine.depression_map.capacity_graph.node(watershed.watershed_id).surface_areas,
+            catchment.surface_areas,
+            engine.depression_map.capacity_graph.node(catchment.catchment_id).surface_areas,
         )
         self.assertEqual(set(self.root.iterdir()), before)
         cached = engine.depression_map
@@ -92,7 +92,7 @@ class AquagraphInitializationTests(unittest.TestCase):
         self.assertGreater(engine.last_simulation.added_volume_m3, 0)
         self.assertAlmostEqual(
             engine.last_simulation.added_volume_m3,
-            engine.last_simulation.retained_volume_m3 + engine.last_simulation.exterior_outflow_m3,
+            engine.last_simulation.ponded_volume_m3 + engine.last_simulation.outflow_m3,
         )
         self.assertEqual(set(self.root.iterdir()), before)
         self.assertIs(engine.depression_map, cached)
@@ -105,7 +105,7 @@ class AquagraphInitializationTests(unittest.TestCase):
         del first
         self.assertIsNone(reference())
         np.testing.assert_array_equal(engine.simulate(0), 0)
-        self.assertEqual(engine.last_simulation.retained_volume_m3, 0)
+        self.assertEqual(engine.last_simulation.ponded_volume_m3, 0)
         np.testing.assert_array_equal(engine.simulate(52), expected)
 
     def test_sewer_input_reduces_event_runoff_without_retaining_raster_or_reloading(self):
@@ -125,10 +125,10 @@ class AquagraphInitializationTests(unittest.TestCase):
         ):
             engine = self.engine(sewered)
         self.assertIsNone(references[0]())
-        for watershed, original in zip(
-            engine.depression_map.watersheds, baseline.depression_map.watersheds,
+        for catchment, original in zip(
+            engine.depression_map.catchments, baseline.depression_map.catchments,
         ):
-            areas = watershed.surface_areas
+            areas = catchment.surface_areas
             self.assertGreater(areas.sewered_house_area_m2, 0)
             self.assertEqual(areas.sewered_house_area_m2, areas.house_area_m2)
             self.assertEqual(areas.nonsewered_house_area_m2, 0)
@@ -139,7 +139,7 @@ class AquagraphInitializationTests(unittest.TestCase):
         baseline.simulate(52)
         sewered_area = sum(
             w.surface_areas.sewered_house_area_m2 + w.surface_areas.sewered_street_area_m2
-            for w in engine.depression_map.watersheds
+            for w in engine.depression_map.catchments
         )
         reduction = sewered_area * (
             curve_number_runoff_mm(52, 98) - curve_number_runoff_mm(52, 85)
@@ -151,7 +151,7 @@ class AquagraphInitializationTests(unittest.TestCase):
         )
         self.assertAlmostEqual(
             engine.last_simulation.added_volume_m3,
-            engine.last_simulation.retained_volume_m3 + engine.last_simulation.exterior_outflow_m3,
+            engine.last_simulation.ponded_volume_m3 + engine.last_simulation.outflow_m3,
         )
         self.assertEqual(depth.dtype, np.float32)
         self.assertEqual(depth.shape, engine.depression_map.catchment_labels.shape)
@@ -180,10 +180,10 @@ class AquagraphInitializationTests(unittest.TestCase):
         engine = self.engine(runoff_functions=path)
         path.unlink()
         engine.simulate(52)
-        expected = sum(w.catchment_area_m2 for w in engine.depression_map.watersheds) * 0.052
+        expected = sum(w.catchment_area_m2 for w in engine.depression_map.catchments) * 0.052
         self.assertAlmostEqual(engine.last_simulation.added_volume_m3, expected)
 
-    def test_storm_runoff_routes_overflow_merges_and_preserves_mass(self):
+    def test_storm_runoff_routes_spill_merges_and_preserves_mass(self):
         engine = self.engine()
         depressions = build_depression_map(
             [[5] * 5, [5, 0, 2, 1, 5], [5] * 5],
@@ -200,15 +200,15 @@ class AquagraphInitializationTests(unittest.TestCase):
         )
         full = engine.simulate(5000)
         self.assertEqual(engine.last_simulation.added_volume_m3, 15)
-        self.assertEqual(engine.last_simulation.retained_volume_m3, 12)
-        self.assertEqual(engine.last_simulation.exterior_outflow_m3, 3)
+        self.assertEqual(engine.last_simulation.ponded_volume_m3, 12)
+        self.assertEqual(engine.last_simulation.outflow_m3, 3)
         self.assertEqual(float(full.sum()), 12)
 
-    def test_optional_volume_changes_retained_groups(self):
+    def test_optional_volume_changes_retained_depressions(self):
         engine = self.engine(minimum_depression_volume_m3=13)
-        self.assertEqual(engine.depression_map.watersheds, ())
+        self.assertEqual(engine.depression_map.catchments, ())
         np.testing.assert_array_equal(engine.simulate(52), 0)
-        self.assertEqual(engine.last_simulation.retained_volume_m3, 0)
+        self.assertEqual(engine.last_simulation.ponded_volume_m3, 0)
 
     def test_boundaries_crop_and_update_transform(self):
         boundaries = self.root / "boundaries.geojson"
@@ -220,8 +220,8 @@ class AquagraphInitializationTests(unittest.TestCase):
         self.assertLess(engine.depression_map.catchment_labels.size, 49)
         self.assertNotEqual(engine.transform, self.transform)
         self.assertEqual(engine.source_shape, (7, 7))
-        self.assertEqual(len(engine.depression_map.watersheds), 1)
-        self.assertEqual(engine.depression_map.watersheds[0].storage_volume_m3, 0.5)
+        self.assertEqual(len(engine.depression_map.catchments), 1)
+        self.assertEqual(engine.depression_map.catchments[0].depression_capacity_m3, 0.5)
 
     def test_polygon_hole_is_open_outlet_not_nodata_barrier(self):
         outer = box(500000, 6299996.5, 500003.5, 6300000)
@@ -233,7 +233,7 @@ class AquagraphInitializationTests(unittest.TestCase):
         )
         engine = self.engine(simulation_boundaries=boundaries, minimum_depression_volume_m3=0.1)
         self.assertFalse(engine.depression_map.valid_mask[3, 2])
-        self.assertEqual(engine.depression_map.watersheds, ())
+        self.assertEqual(engine.depression_map.catchments, ())
         depth = engine.simulate(52)
         np.testing.assert_array_equal(np.isnan(depth), ~engine.depression_map.valid_mask)
         np.testing.assert_array_equal(depth[engine.depression_map.valid_mask], 0)
@@ -296,7 +296,7 @@ class AquagraphInitializationTests(unittest.TestCase):
         self.assertFalse(hasattr(engine, "surface_mapping"))
         self.assertTrue(readers)
         self.assertTrue(all(reader.closed for reader in readers))
-        self.assertEqual(len(engine.depression_map.watersheds), 1)
+        self.assertEqual(len(engine.depression_map.catchments), 1)
 
     def test_simulation_renders_the_existing_result_without_another_snapshot(self):
         engine = self.engine()
@@ -306,7 +306,7 @@ class AquagraphInitializationTests(unittest.TestCase):
         ):
             depth = engine.simulate(52)
         self.assertGreater(float(depth.max()), 0)
-        self.assertGreater(engine.last_simulation.retained_volume_m3, 0)
+        self.assertGreater(engine.last_simulation.ponded_volume_m3, 0)
 
     def test_render_failure_preserves_the_last_successful_result(self):
         engine = self.engine()
@@ -317,7 +317,7 @@ class AquagraphInitializationTests(unittest.TestCase):
                 engine.simulate(100)
         self.assertIs(engine.last_simulation, result)
 
-    def test_low_rain_fills_the_retained_pool_and_resets_each_event(self):
+    def test_low_rain_fills_the_retained_depression_and_resets_each_event(self):
         engine = self.engine()
         elevation = np.full((3, 9), 9.0)
         elevation[1] = [2, 0, 1, 2, 4, 3.5, 4, 6, 9]
@@ -327,14 +327,14 @@ class AquagraphInitializationTests(unittest.TestCase):
         engine.depression_map = add_surface_areas(
             depressions, np.ones(elevation.shape, dtype=np.uint8),
         )
-        area = sum(w.catchment_area_m2 for w in engine.depression_map.watersheds)
+        area = sum(w.catchment_area_m2 for w in engine.depression_map.catchments)
         rainfall = 0.25 / area * 1000
         for _ in range(2):
             depth = engine.simulate(rainfall)
             np.testing.assert_array_equal(depth[1], [0, 0.25, 0, 0, 0, 0, 0, 0, 0])
-            self.assertAlmostEqual(engine.last_simulation.retained_volume_m3, 0.25)
+            self.assertAlmostEqual(engine.last_simulation.ponded_volume_m3, 0.25)
         np.testing.assert_array_equal(engine.simulate(0), 0)
-        self.assertEqual(engine.last_simulation.retained_volume_m3, 0)
+        self.assertEqual(engine.last_simulation.ponded_volume_m3, 0)
 
     def test_float16_depth_dtype_applies_to_stored_and_returned_depths(self):
         default, half = self.engine(), self.engine(depth_dtype=np.float16)

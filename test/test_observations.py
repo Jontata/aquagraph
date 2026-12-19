@@ -47,7 +47,7 @@ def engine(data, **kwargs):
         return Aquagraph(SimpleNamespace(soil=None), **kwargs)
 
 
-def test_point_queries_equal_raster_including_merged_pools_and_exterior():
+def test_point_queries_equal_raster_including_merged_ponds_and_outside():
     data = prepared()
     points = frame([Point(TRANSFORM * (col + 0.5, 1.5)) for col in range(7)])
     raster = engine(data)

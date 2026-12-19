@@ -1,16 +1,16 @@
 """Capture sites: footprints where capture elements sit, compiled once against the prepared graph.
 
-A site's cells are the non-roof cells of retained watersheds whose centres its polygon covers; where sites overlap,
-the first site owns the cell. A site has one element per watershed (leaf) it covers, holding the share
+A site's cells are the non-roof cells of retained catchments whose centres its polygon covers; where sites overlap,
+the first site owns the cell. A site has one element per catchment (leaf) it covers, holding the share
 area / max(nominal area, mapped area) of each of the site's two capacities:
 
 - flow-through: the element keeps the water crossing its cells (rain on them, runoff from cells upstream, spill
-  entering its leaf upstream of it, and the overflow of elements upstream) up to its capacity, and passes the rest
-  to its destination, the element after its outlet or the leaf's pool;
-- footprint: a storage depth over its own cells that keeps runoff generated on them before it flows on.
+  entering its leaf upstream of it, and the runoff passed on by elements upstream) up to its capacity, and passes the rest
+  to its destination, the element after its outlet or the leaf's pond;
+- footprint: a capacity depth over its own cells that keeps runoff generated on them before it flows on.
 
-Paths follow the flow directions and continue through sub-threshold basins over the saddle where preparation
-absorbed them, so a site sees its whole upstream area, not only the cells down to the nearest micro-pit.
+Paths follow the flow directions and continue through small depressions over the saddle where preparation
+absorbed them, so a site sees its whole upstream area, not only the cells down to the nearest sink.
 """
 
 import logging
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from ._kernels.drainage import compile_sites
+from ._kernels.flow_paths import compile_sites
 from ._kernels.surfaces import label_class_counts
 from .observations import geometries_in_grid, geometry_cells
 from .preparation.surfaces import (
@@ -42,7 +42,7 @@ class CaptureSites:
     """Elements of the sites, ordered by leaf, then site; areas per class follow CLASS_CODES, then soil classes.
 
     local_areas_m2 are the cells whose water first reaches a site cell in the element (its own cells included),
-    footprint_areas_m2 its own cells, direct_areas_m2 per leaf ID the cells that reach their pool past no site.
+    footprint_areas_m2 its own cells, direct_areas_m2 per leaf ID the cells that reach their pond past no site.
     """
 
     site_count: int
@@ -67,12 +67,12 @@ class CaptureSites:
             nominal = sites.surface_area.to_numpy(dtype=float)
             if not np.isfinite(nominal).all() or (nominal <= 0).any():
                 raise ValueError("Capture site surface_area must be finite and positive.")
-        if getattr(prepared, "drainage", None) is None:
-            raise ValueError("Capture sites require the drainage kept during preparation.")
+        if getattr(prepared, "flow_paths", None) is None:
+            raise ValueError("Capture sites require the flow paths kept during preparation.")
         depressions = prepared.depression_map
         graph = depressions.capacity_graph
         if graph.leaf_labels is None:
-            raise ValueError("Capture-site preprocessing requires the prepared watershed grid.")
+            raise ValueError("Capture-site preprocessing requires the prepared catchment grid.")
         width = graph.leaf_labels.shape[1]
         labels, classes = graph.leaf_labels.reshape(-1), prepared.surface_mapping.reshape(-1)
         site_cells, cell_sites = _owned_cells(sites, labels, classes, prepared.transform, graph.leaf_labels.shape)
@@ -89,10 +89,10 @@ class CaptureSites:
             labels, classes, depressions.valid_mask.reshape(-1), graph.leaf_count + 1, CODE_COUNT, NODATA,
         )
         if mismatch or leaf_counts[1:, ~known].any():
-            raise ValueError("Watershed cells must have a known surface class, matching the valid mask.")
-        drainage = prepared.drainage
+            raise ValueError("Catchment cells must have a known surface class, matching the valid mask.")
+        flow_paths = prepared.flow_paths
         local, own, destinations, entries = compile_sites(
-            drainage.flow_directions.reshape(-1), width, drainage.basin_sinks, drainage.basin_spill_cells,
+            flow_paths.flow_directions.reshape(-1), width, flow_paths.basin_sinks, flow_paths.basin_spill_cells,
             classes, class_of_code, site_cells, cell_elements.astype(np.int64), keys.size, class_count,
             _spill_entry_cells(graph, width),
         )
@@ -107,7 +107,7 @@ class CaptureSites:
         absent = np.count_nonzero(mapped == 0)
         if absent:
             logger.warning(
-                "%s capture sites cover no retained-watershed ground cells; their capacity is unused.", absent,
+                "%s capture sites cover no retained-catchment ground cells; their capacity is unused.", absent,
             )
         denominators = np.maximum(nominal, mapped)[element_sites]
         footprint_areas = own * cell_area
@@ -147,7 +147,7 @@ class CaptureSites:
 
 @dataclass(frozen=True)
 class SiteRunoff:
-    """Runoff per leaf ID reaching its pool past no site, per element, and on each element's cells per class."""
+    """Runoff per leaf ID reaching its pond past no site, per element, and on each element's cells per class."""
 
     direct_m3: NDArray[np.float64]
     local_m3: NDArray[np.float64]
@@ -159,7 +159,7 @@ class SiteRunoff:
 
 
 def _owned_cells(sites, labels, classes, transform, shape):
-    """Sorted cells of retained watersheds covered by the sites, outside roofs, and the first site covering each."""
+    """Sorted cells of retained catchments covered by the sites, outside roofs, and the first site covering each."""
     cells, owners = [np.empty(0, np.int64)], [np.empty(0, np.int64)]
     for index, geometry in enumerate(sites.geometry):
         rows, cols = geometry_cells(geometry, shape, transform)

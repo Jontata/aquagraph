@@ -1,4 +1,4 @@
-"""Merge tree, volume filter, pools and spill edges of the basin graph on flat C-order grids.
+"""Merge tree, volume filter, spill-level cells and spill edges of the basin graph on flat C-order grids.
 
 Basin label 0 is the outside; labels > 0 rank the sinks in cell order. Union-find parents point
 at basins, tree parents at nodes.
@@ -18,11 +18,11 @@ BAND_SAMPLE = 1024
 
 
 @kernel
-def basin_sinks(sink_indices, labels, basin_count):
+def basin_sinks(cell_sinks, labels, basin_count):
     """Sink cell of each basin; the outside gets NO_CELL."""
     sinks = np.full(basin_count, NO_CELL, labels.dtype)
-    for cell in range(sink_indices.size):
-        if sink_indices[cell] == cell:
+    for cell in range(cell_sinks.size):
+        if cell_sinks[cell] == cell:
             sinks[labels[cell]] = cell
     return sinks
 
@@ -36,10 +36,10 @@ def _find_root(parent, index):
 
 
 @kernel
-def build_merge_tree(edge_basins, edge_spill, children, node_parent, merge_m, spill_m, node_floor):
+def build_merge_tree(edge_basins, edge_spill, children, node_parent, merge_m, spill_m, node_sink):
     """Join basins through the ordered edges into a binary merge tree; returns the merge count.
 
-    Leaves must already carry their merge_m and node_floor. A joining edge adds a node whose
+    Leaves must already carry their merge_m and node_sink. A joining edge adds a node whose
     children are the two components' current nodes, lower first.
     """
     basin_count = (merge_m.size + 1) // 2
@@ -58,7 +58,7 @@ def build_merge_tree(edge_basins, edge_spill, children, node_parent, merge_m, sp
         children[next_node, 0], children[next_node, 1] = left, right
         node_parent[left] = node_parent[right] = next_node
         spill_m[left] = spill_m[right] = merge_m[next_node] = edge_spill[edge]
-        node_floor[next_node] = min(node_floor[left], node_floor[right])
+        node_sink[next_node] = min(node_sink[left], node_sink[right])
         parent[rb] = ra
         current_node[ra] = next_node
         next_node += 1
@@ -67,7 +67,7 @@ def build_merge_tree(edge_basins, edge_spill, children, node_parent, merge_m, sp
 
 @kernel
 def filter_by_volume(
-    heights, labels, node_parent, node_merge_m, edge_basins, edge_spill, floors,
+    heights, labels, node_parent, node_merge_m, edge_basins, edge_spill, sinks_m,
     minimum_volume_m3, pixel_area_m2, edge_cells, spill_cells,
 ):
     """Union-find parents of the basins after the volume filter of map_volume_depressions.
@@ -75,7 +75,7 @@ def filter_by_volume(
     Unless spill_cells is empty, spill_cells[root] becomes, for each component root absorbed into another,
     the cell across the absorbing edge (from edge_cells, the edges' low and high cells).
     """
-    basin_count = floors.size
+    basin_count = sinks_m.size
     reference = _lowest_finite(heights)
     cells = _cells_below_outside(heights, labels, _outside_levels(node_parent, node_merge_m, basin_count))
     parent = np.arange(basin_count)
@@ -102,7 +102,7 @@ def filter_by_volume(
                 qualified[root] = volume >= minimum_volume_m3
         if qualified[ra] and qualified[rb]:
             continue
-        survivor, absorbed = _survivor(ra, rb, qualified, floors)
+        survivor, absorbed = _survivor(ra, rb, qualified, sinks_m)
         parent[absorbed] = survivor
         if spill_cells.size:
             spill_cells[absorbed] = edge_cells[edge, 1] if absorbed == ra else edge_cells[edge, 0]
@@ -113,13 +113,13 @@ def filter_by_volume(
 
 
 @kernel
-def _survivor(ra, rb, qualified, floors):
-    """(survivor, absorbed): the qualified root, else the lower (floor, root)."""
+def _survivor(ra, rb, qualified, sinks_m):
+    """(survivor, absorbed): the qualified root, else the lower (sink, root)."""
     if qualified[ra]:
         return ra, rb
     if qualified[rb]:
         return rb, ra
-    if (floors[ra], ra) <= (floors[rb], rb):
+    if (sinks_m[ra], ra) <= (sinks_m[rb], rb):
         return ra, rb
     return rb, ra
 
@@ -189,68 +189,68 @@ def _sorted_by_height(heights, cells):
 
 
 @kernel
-def group_basins(parent, basin_sinks, floors):
-    """Group of each basin, and each group's sink and floor (NO_CELL and NaN for group 0).
+def assign_basins(parent, basin_sinks, sinks_m):
+    """Retained depression of each basin, and each depression's sink cell and elevation (NO_CELL and NaN for 0).
 
-    Groups are the final roots other than the outside, numbered from 1 in label (= sink) order.
+    Retained depressions are the final roots other than the outside, numbered from 1 in label (= sink) order.
     """
-    root_group = np.zeros(parent.size, basin_sinks.dtype)
-    group_count = 1
+    root_depression = np.zeros(parent.size, basin_sinks.dtype)
+    depression_count = 1
     for basin in range(1, parent.size):
         if parent[basin] == basin:
-            root_group[basin] = group_count
-            group_count += 1
-    group_sinks = np.full(group_count, NO_CELL, basin_sinks.dtype)
-    group_floors = np.full(group_count, np.nan)
-    basin_group = np.empty(parent.size, basin_sinks.dtype)
+            root_depression[basin] = depression_count
+            depression_count += 1
+    depression_sinks = np.full(depression_count, NO_CELL, basin_sinks.dtype)
+    depression_sink_m = np.full(depression_count, np.nan)
+    basin_depression = np.empty(parent.size, basin_sinks.dtype)
     for basin in range(parent.size):
-        group = basin_group[basin] = root_group[_find_root(parent, basin)]
+        depression = basin_depression[basin] = root_depression[_find_root(parent, basin)]
         if parent[basin] == basin and basin != OUTSIDE_LABEL:
-            group_sinks[group] = basin_sinks[basin]
-            group_floors[group] = floors[basin]
-    return basin_group, group_sinks, group_floors
+            depression_sinks[depression] = basin_sinks[basin]
+            depression_sink_m[depression] = sinks_m[basin]
+    return basin_depression, depression_sinks, depression_sink_m
 
 
 @parallel_kernel
-def group_labels(basin_labels, basin_group, labels):
-    """labels[cell] = basin_group[basin_labels[cell]]; labels has a dtype holding every group."""
+def label_catchments(basin_labels, basin_depression, labels):
+    """labels[cell] = basin_depression[basin_labels[cell]]; labels has a dtype holding every catchment."""
     for cell in prange(basin_labels.size):
-        labels[cell] = basin_group[basin_labels[cell]]
+        labels[cell] = basin_depression[basin_labels[cell]]
 
 
 @kernel
-def group_spill_levels(edge_basins, edge_spill, basin_group, group_count):
-    """Lowest spill to another group per group: inf without one, NaN for group 0."""
-    spill = np.full(group_count, np.inf)
+def depression_spill_levels(edge_basins, edge_spill, basin_depression, depression_count):
+    """Lowest spill into another catchment per retained depression: inf without one, NaN for 0."""
+    spill = np.full(depression_count, np.inf)
     for edge in range(edge_spill.size):
-        group_a, group_b = basin_group[edge_basins[edge, 0]], basin_group[edge_basins[edge, 1]]
-        if group_a != group_b:
-            spill[group_a] = min(spill[group_a], edge_spill[edge])
-            spill[group_b] = min(spill[group_b], edge_spill[edge])
+        depression_a, depression_b = basin_depression[edge_basins[edge, 0]], basin_depression[edge_basins[edge, 1]]
+        if depression_a != depression_b:
+            spill[depression_a] = min(spill[depression_a], edge_spill[edge])
+            spill[depression_b] = min(spill[depression_b], edge_spill[edge])
     spill[OUTSIDE_LABEL] = np.nan
     return spill
 
 
 @kernel
-def map_pools(heights, width, catchments, group_sinks, levels):
-    """Each group's sink plus the 8-connected cells of its catchment at or below its level.
+def map_spill_level_cells(heights, width, catchments, depression_sinks, levels):
+    """Each depression's sink plus the 8-connected cells of its catchment at or below its spill level.
 
-    Returns (offsets, cells): group g owns cells[offsets[g]:offsets[g + 1]].
+    Returns (offsets, cells): depression d owns cells[offsets[d]:offsets[d + 1]].
     """
     height = heights.size // width
-    group_count = group_sinks.size
-    capacity = group_count
+    depression_count = depression_sinks.size
+    capacity = depression_count
     for cell in range(catchments.size):
         if catchments[cell] != OUTSIDE_LABEL and heights[cell] <= levels[catchments[cell]]:
             capacity += 1
-    cells = np.empty(capacity, group_sinks.dtype)
-    offsets = np.zeros(group_count + 1, np.int64)
+    cells = np.empty(capacity, depression_sinks.dtype)
+    offsets = np.zeros(depression_count + 1, np.int64)
     visited = np.zeros(heights.size, np.bool_)
     tail = 0
-    for group in range(1, group_count):
+    for depression in range(1, depression_count):
         head = tail
-        cells[tail] = group_sinks[group]
-        visited[group_sinks[group]] = True
+        cells[tail] = depression_sinks[depression]
+        visited[depression_sinks[depression]] = True
         tail += 1
         while head < tail:
             current = cells[head]
@@ -259,58 +259,58 @@ def map_pools(heights, width, catchments, group_sinks, levels):
                 other = neighbor(current // width, current % width, step, height, width)
                 if (
                     other != OFF_GRID and not visited[other]
-                    and catchments[other] == group and heights[other] <= levels[group]
+                    and catchments[other] == depression and heights[other] <= levels[depression]
                 ):
                     visited[other] = True
                     cells[tail] = other
                     tail += 1
-        offsets[group + 1] = tail
+        offsets[depression + 1] = tail
     return offsets, cells[:tail]
 
 
 @kernel
-def label_depressions(heights, catchments, pool_offsets, pool_cells, group_sinks, levels):
-    """Depression labels: each group's sink and its pool cells below the level."""
+def label_depressions(heights, catchments, spill_level_offsets, spill_level_cells, depression_sinks, levels):
+    """Depression labels: each depression's sink and its spill-level cells below the level."""
     depressions = np.zeros(heights.size, catchments.dtype)
-    for group in range(1, group_sinks.size):
-        for cell in pool_cells[pool_offsets[group]:pool_offsets[group + 1]]:
-            if heights[cell] < levels[group] or cell == group_sinks[group]:
-                depressions[cell] = group
+    for depression in range(1, depression_sinks.size):
+        for cell in spill_level_cells[spill_level_offsets[depression]:spill_level_offsets[depression + 1]]:
+            if heights[cell] < levels[depression] or cell == depression_sinks[depression]:
+                depressions[cell] = depression
     return depressions
 
 
 @kernel
-def depression_storage(heights, depressions, levels, pixel_area_m2):
-    """Storage per group: float64 (level - height) * pixel_area_m2 summed in C order; NaN for group 0."""
-    storage = np.zeros(levels.size)
+def depression_capacity(heights, depressions, levels, pixel_area_m2):
+    """Capacity per retained depression: float64 (level - height) * pixel_area_m2 summed in C order; NaN for 0."""
+    capacity = np.zeros(levels.size)
     for cell in range(heights.size):
-        group = depressions[cell]
-        if group != OUTSIDE_LABEL and np.isfinite(heights[cell]):
-            storage[group] += (levels[group] - np.float64(heights[cell])) * pixel_area_m2
-    storage[OUTSIDE_LABEL] = np.nan
-    return storage
+        depression = depressions[cell]
+        if depression != OUTSIDE_LABEL and np.isfinite(heights[cell]):
+            capacity[depression] += (levels[depression] - np.float64(heights[cell])) * pixel_area_m2
+    capacity[OUTSIDE_LABEL] = np.nan
+    return capacity
 
 
 @kernel
-def first_spill_edges(heights, width, catchments, pool_offsets, pool_cells, levels, edges):
-    """Fill edges[g] with the smallest (pool cell, neighbour) spilling at the level of group g.
+def first_spill_edges(heights, width, catchments, spill_level_offsets, spill_level_cells, levels, edges):
+    """Fill edges[d] with the smallest (spill-level cell, neighbour) spilling at the level of depression d.
 
     A neighbour spills if it is valid, in another catchment and max(both heights) equals the level.
-    Returns the first group without such an edge, or 0.
+    Returns the first depression without such an edge, or 0.
     """
     height = heights.size // width
-    for group in range(1, pool_offsets.size - 1):
+    for depression in range(1, spill_level_offsets.size - 1):
         best = (np.int64(NO_CELL), np.int64(NO_CELL))
-        for cell in pool_cells[pool_offsets[group]:pool_offsets[group + 1]]:
+        for cell in spill_level_cells[spill_level_offsets[depression]:spill_level_offsets[depression + 1]]:
             for step in range(NEIGHBOR_COUNT):
                 other = neighbor(cell // width, cell % width, step, height, width)
                 if (
-                    other != OFF_GRID and catchments[other] != group and np.isfinite(heights[other])
-                    and max(heights[cell], heights[other]) == levels[group]
+                    other != OFF_GRID and catchments[other] != depression and np.isfinite(heights[other])
+                    and max(heights[cell], heights[other]) == levels[depression]
                     and (best[0] == NO_CELL or (np.int64(cell), other) < best)
                 ):
                     best = (np.int64(cell), other)
         if best[0] == NO_CELL:
-            return group
-        edges[group, 0], edges[group, 1] = best
+            return depression
+        edges[depression, 0], edges[depression, 1] = best
     return 0

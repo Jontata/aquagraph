@@ -5,7 +5,7 @@ What the environment needs from Aquagraph:
 - per step: one rainfall depth and a capacity per (type, road), 0 where nothing is built;
 - results: the water depth per observation point and the captured volume.
 Each type's intake decides where its capacity goes: flow-through types keep the water crossing the road (its own
-runoff, runoff from upstream, spill from upstream pools), footprint types only the runoff generated on it.
+runoff, runoff from upstream, spill from upstream ponds), footprint types only the runoff generated on it.
 """
 
 import dataclasses
@@ -68,8 +68,8 @@ def _digest(frame):
     return digest.hexdigest()
 
 
-def road_watersheds(engine, road_count):
-    """The retained watershed holding most of each road's cells, 0 where none does."""
+def road_catchments(engine, road_count):
+    """The retained catchment holding most of each road's cells, 0 where none does."""
     sites = engine.capture_sites
     cells = pd.DataFrame({"road": sites.element_sites, "leaf": sites.elements.leaf_ids, "area": sites.element_areas_m2})
     main_leaf = cells.sort_values("area").groupby("road")["leaf"].last()

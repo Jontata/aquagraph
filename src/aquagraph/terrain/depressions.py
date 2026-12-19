@@ -8,56 +8,56 @@ from numpy.typing import ArrayLike, NDArray
 from .._kernels import as_heights
 from .._kernels.depressions import label_counts
 from .capacity import CapacityGraph, SurfaceAreas, build_capacity_graph
-from .hierarchy import build_depression_hierarchy, find_group_spill_edges, map_group_cells, retain_groups
+from .hierarchy import build_depression_hierarchy, find_depression_spill_edges, map_retained_depressions, retain_depressions
 
 
 @dataclass(frozen=True)
-class Watershed:
-    """One retained group; all pixel coordinates are zero-based (row, column).
+class Catchment:
+    """One retained depression and its catchment; all pixel coordinates are zero-based (row, column).
 
-    The spillover point is the last pixel inside this catchment; its target
-    lies in downstream_watershed_id (0 denotes exterior-draining terrain).
+    The spill point is the last pixel inside this catchment; its target
+    lies in downstream_catchment_id (0 denotes terrain draining outside).
     """
 
-    watershed_id: int
+    catchment_id: int
     depression_area_m2: float
     catchment_area_m2: float
-    storage_volume_m3: float
-    spill_elevation_m: float
-    floor_elevation_m: float
-    bottom_point: tuple[int, int]
-    spillover_point: tuple[int, int]
-    spillover_target: tuple[int, int]
-    downstream_watershed_id: int
+    depression_capacity_m3: float
+    spill_level_m: float
+    sink_elevation_m: float
+    sink_point: tuple[int, int]
+    spill_point: tuple[int, int]
+    spill_target: tuple[int, int]
+    downstream_catchment_id: int
     surface_areas: SurfaceAreas | None = None
 
 
 @dataclass(frozen=True)
 class DepressionMap:
-    """Shared spatial grids and watershed records, all held in memory.
+    """Shared spatial grids and catchment records, all held in memory.
 
-    Positive labels match watershed_id; 0 means no retained group.
+    Positive labels match catchment_id; 0 means no retained depression.
     valid_mask distinguishes NoData from valid cells draining outside.
-    Watershed records are ordered by ID; record index equals watershed_id - 1.
+    Catchment records are ordered by ID; record index equals catchment_id - 1.
     """
 
     catchment_labels: NDArray[np.uint16] | NDArray[np.uint32]
     depression_labels: NDArray[np.uint16] | NDArray[np.uint32]
     depth_at_spill_m: NDArray[np.float32] | NDArray[np.float16]
     valid_mask: NDArray[np.bool_]
-    watersheds: tuple[Watershed, ...]
+    catchments: tuple[Catchment, ...]
     pixel_area_m2: float
     minimum_volume_m3: float
     capacity_graph: CapacityGraph
 
 
 @dataclass(frozen=True)
-class Drainage:
+class FlowPaths:
     """Where water goes from every cell, kept only until capture sites are compiled.
 
-    flow_directions holds each cell's code (_kernels.drainage); basin_sinks is each basin's
+    flow_directions holds each cell's code (_kernels.flow_paths); basin_sinks is each basin's
     sink cell in ascending order (entry 0 is -1, the outside); basin_spill_cells is the cell
-    an absorbed basin spills to, -1 for each watershed's own lowest basin.
+    an absorbed basin spills to, -1 for each catchment's own lowest basin.
     """
 
     flow_directions: NDArray[np.uint8]
@@ -76,71 +76,71 @@ def build_depression_map(
     nonfinite cells are barriers; the outer rectangle is an open outlet.
     open_boundary_mask optionally marks additional valid outlet cells along
     a polygon boundary; it must be a boolean grid matching elevation.
-    Retain groups whose filling-to-spill storage meets minimum_volume_m3.
+    Retain depressions whose capacity meets minimum_volume_m3.
     Spatial areas are represented by shared label grids, not a full mask per
-    watershed. A tied spill has one deterministic representative edge.
+    catchment. A tied spill has one deterministic representative edge.
     depth_at_spill_m is stored as np.float32 (default) or np.float16, each
     the float64 depth rounded once.
-    This is static storage/catchment preprocessing, not a rainfall simulation.
-    The hierarchy is released before the groups' cells are mapped, which lowers
+    This is static depression/catchment preprocessing, not a rainfall simulation.
+    The hierarchy is released before the retained depressions' cells are mapped, which lowers
     the peak memory.
     """
-    return build_depression_map_and_drainage(
+    return build_depression_map_and_flow_paths(
         elevation, minimum_volume_m3=minimum_volume_m3, pixel_area_m2=pixel_area_m2,
-        open_boundary_mask=open_boundary_mask, depth_dtype=depth_dtype, keep_drainage=False,
+        open_boundary_mask=open_boundary_mask, depth_dtype=depth_dtype, keep_flow_paths=False,
     )[0]
 
 
-def build_depression_map_and_drainage(
+def build_depression_map_and_flow_paths(
     elevation: ArrayLike, *, minimum_volume_m3: float, pixel_area_m2: float,
     open_boundary_mask: NDArray[np.bool_] | None = None,
-    depth_dtype: type[np.floating] = np.float32, keep_drainage: bool = True,
-) -> tuple[DepressionMap, Drainage | None]:
-    """build_depression_map, plus the Drainage when keep_drainage (1 B/cell and 2 indices per basin more)."""
+    depth_dtype: type[np.floating] = np.float32, keep_flow_paths: bool = True,
+) -> tuple[DepressionMap, FlowPaths | None]:
+    """build_depression_map, plus the FlowPaths when keep_flow_paths (1 B/cell and 2 indices per basin more)."""
     heights = np.ascontiguousarray(as_heights(elevation))
     hierarchy = build_depression_hierarchy(
-        heights, open_boundary_mask=open_boundary_mask, keep_drainage=keep_drainage,
+        heights, open_boundary_mask=open_boundary_mask, keep_flow_paths=keep_flow_paths,
     )
-    groups = retain_groups(
+    retained = retain_depressions(
         hierarchy, minimum_volume_m3=minimum_volume_m3, pixel_area_m2=pixel_area_m2,
     )
-    drainage = None
-    if keep_drainage:
-        drainage = Drainage(hierarchy.flow_directions, hierarchy.basin_sinks, groups.basin_spill_cells)
+    flow_paths = None
+    if keep_flow_paths:
+        flow_paths = FlowPaths(hierarchy.flow_directions, hierarchy.basin_sinks, retained.basin_spill_cells)
     del hierarchy
-    mapping = map_group_cells(
-        heights, groups, minimum_volume_m3=minimum_volume_m3,
+    mapping = map_retained_depressions(
+        heights, retained, minimum_volume_m3=minimum_volume_m3,
         pixel_area_m2=pixel_area_m2, depth_dtype=depth_dtype,
     )
-    spill_edges = find_group_spill_edges(heights, mapping)
+    spill_edges = find_depression_spill_edges(heights, mapping)
     capacity_graph = build_capacity_graph(heights, mapping.catchment_labels, pixel_area_m2=pixel_area_m2)
-    group_count = mapping.sink_indices.size
-    depression_counts = label_counts(mapping.depression_labels.reshape(-1), group_count)
-    catchment_counts = label_counts(mapping.catchment_labels.reshape(-1), group_count)
+    catchment_count = mapping.sink_cells.size
+    depression_counts = label_counts(mapping.depression_labels.reshape(-1), catchment_count)
+    catchment_counts = label_counts(mapping.catchment_labels.reshape(-1), catchment_count)
     width = heights.shape[1]
-    catchments = mapping.catchment_labels.ravel()
-    watersheds = []
-    for group in range(1, group_count):
-        source, target = (int(index) for index in spill_edges[group])
-        watersheds.append(Watershed(
-            watershed_id=group,
-            depression_area_m2=float(depression_counts[group] * pixel_area_m2),
-            catchment_area_m2=float(catchment_counts[group] * pixel_area_m2),
-            storage_volume_m3=float(mapping.storage_volume_m3[group]),
-            spill_elevation_m=float(mapping.spill_elevation_m[group]),
-            floor_elevation_m=float(mapping.floor_elevation_m[group]),
-            bottom_point=divmod(int(mapping.sink_indices[group]), width),
-            spillover_point=divmod(source, width),
-            spillover_target=divmod(target, width),
-            downstream_watershed_id=int(catchments[target]),
+    flat_labels = mapping.catchment_labels.ravel()
+    catchments = []
+    for catchment_id in range(1, catchment_count):
+        source, target = (int(index) for index in spill_edges[catchment_id])
+        catchments.append(Catchment(
+            catchment_id=catchment_id,
+            depression_area_m2=float(depression_counts[catchment_id] * pixel_area_m2),
+            catchment_area_m2=float(catchment_counts[catchment_id] * pixel_area_m2),
+            depression_capacity_m3=float(mapping.depression_capacity_m3[catchment_id]),
+            spill_level_m=float(mapping.spill_level_m[catchment_id]),
+            sink_elevation_m=float(mapping.sink_elevation_m[catchment_id]),
+            sink_point=divmod(int(mapping.sink_cells[catchment_id]), width),
+            spill_point=divmod(source, width),
+            spill_target=divmod(target, width),
+            downstream_catchment_id=int(flat_labels[target]),
         ))
     return DepressionMap(
         catchment_labels=mapping.catchment_labels,
         depression_labels=mapping.depression_labels,
         depth_at_spill_m=mapping.depth_at_spill_m,
         valid_mask=np.isfinite(heights),
-        watersheds=tuple(watersheds),
+        catchments=tuple(catchments),
         pixel_area_m2=pixel_area_m2,
         minimum_volume_m3=minimum_volume_m3,
         capacity_graph=capacity_graph,
-    ), drainage
+    ), flow_paths

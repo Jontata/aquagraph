@@ -10,14 +10,14 @@ from .routing import CaptureElements
 from .terrain.capacity import CapacityGraph
 
 _ERRORS = {
-    kernels.NO_ACTIVE_POOL: "Leaf has no active capacity pool.",
-    kernels.SPILL_INTO_ITSELF: "A pool's spill must lead to another active pool.",
-    kernels.VOLUME_OFF_CURVE: "Volume is outside this pool's storage-curve range.",
+    kernels.NO_ACTIVE_DEPRESSION: "Leaf has no active depression.",
+    kernels.SPILL_INTO_ITSELF: "A pond's spill must lead to another active depression.",
+    kernels.VOLUME_OFF_CURVE: "Volume is outside this depression's level-volume curve.",
 }
 
 
 def check_status(status: int) -> None:
-    """Raise as WaterSimulation does: ValueError off a storage curve, RuntimeError for a broken graph."""
+    """Raise as WaterSimulation does: ValueError off a level-volume curve, RuntimeError for a broken graph."""
     if status == kernels.VOLUME_OFF_CURVE:
         raise ValueError(_ERRORS[status])
     if status != kernels.REPLAY_OK:
@@ -26,7 +26,7 @@ def check_status(status: int) -> None:
 
 @dataclass(frozen=True)
 class PackedGraph:
-    """A CapacityGraph as flat arrays indexed by node ID (entry 0 is the exterior), with its capture elements.
+    """A CapacityGraph as flat arrays indexed by node ID (entry 0 is the outside), with its capture elements.
 
     Leaf L's elements are element_offsets[L] to element_offsets[L + 1] - 1, as in CaptureElements.
     """
@@ -80,16 +80,16 @@ class PackedGraph:
 
 @dataclass
 class ReplayState:
-    """One simulation's state, like WaterSimulation's; spillover_m3 holds the last batch's transfers."""
+    """One simulation's state, like WaterSimulation's; spill_m3 holds the last batch's transfers."""
 
     incremental_m3: NDArray[np.float64]
     active: NDArray[np.bool_]
-    spillover_m3: NDArray[np.float64]
+    spill_m3: NDArray[np.float64]
     remaining_m3: NDArray[np.float64]
 
     @classmethod
     def dry(cls, graph: PackedGraph, element_capacities_m3: ArrayLike | None = None) -> "ReplayState":
-        """Empty pools, and elements with their event capacities (zero by default)."""
+        """Empty ponds, and elements with their event capacities (zero by default)."""
         state = cls(
             np.zeros(graph.parent.size), np.zeros(graph.parent.size, dtype=bool), np.zeros(graph.parent.size),
             np.zeros(graph.element_count),
@@ -103,7 +103,7 @@ class ReplayState:
         self.incremental_m3[:] = 0
         self.active[:] = False
         self.active[1:graph.leaf_count + 1] = True
-        self.spillover_m3[:] = 0
+        self.spill_m3[:] = 0
         self.remaining_m3[:] = capacities
 
 
@@ -117,7 +117,7 @@ def _volumes(values: ArrayLike | None, count: int, name: str) -> NDArray[np.floa
 def add_water(
     graph: PackedGraph, state: ReplayState, leaf_volumes_m3: ArrayLike, element_volumes_m3: ArrayLike | None = None,
 ) -> tuple[float, float]:
-    """WaterSimulation.add_water on packed arrays; returns this batch's (exterior outflow, captured volume).
+    """WaterSimulation.add_water on packed arrays; returns this batch's (outflow, captured volume).
 
     leaf_volumes_m3 has one volume per leaf ID plus an unused entry 0; element_volumes_m3 one per element.
     """
@@ -125,23 +125,23 @@ def add_water(
     element_volumes = _volumes(element_volumes_m3, graph.element_count, "Element volumes")
     if not np.isfinite(leaf_volumes.sum() + element_volumes.sum()):
         raise ValueError("A batch's added water volume must remain finite.")
-    state.spillover_m3[:] = 0
-    exterior, captured, status = kernels.replay(
+    state.spill_m3[:] = 0
+    outflow, captured, status = kernels.replay(
         graph.parent, graph.children, graph.capacity_m3, graph.minimum_volume_m3, graph.spill_target,
         graph.spill_entry, graph.element_offsets, graph.element_destination,
-        leaf_volumes, element_volumes, state.remaining_m3, state.incremental_m3, state.active, state.spillover_m3,
+        leaf_volumes, element_volumes, state.remaining_m3, state.incremental_m3, state.active, state.spill_m3,
     )
     check_status(status)
-    return exterior, captured
+    return outflow, captured
 
 
-def pool_levels(graph: PackedGraph, state: ReplayState, leaves: ArrayLike) -> NDArray[np.float64]:
-    """Water level of the active pool holding each leaf ID."""
+def pond_levels(graph: PackedGraph, state: ReplayState, leaves: ArrayLike) -> NDArray[np.float64]:
+    """Pond level of the active depression holding each leaf ID."""
     leaves = np.asarray(leaves, dtype=np.int64)
     if ((leaves < 1) | (leaves > graph.leaf_count)).any():
         raise ValueError("Levels are only defined for existing leaf IDs.")
     levels = np.empty(leaves.size)
-    check_status(kernels.pool_levels(
+    check_status(kernels.pond_levels(
         leaves, graph.parent, graph.capacity_m3, graph.minimum_volume_m3, graph.curve_offsets,
         graph.curve_volume_m3, graph.curve_level_m, state.incremental_m3, state.active, levels,
     ))

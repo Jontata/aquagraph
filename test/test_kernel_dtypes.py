@@ -28,4 +28,4 @@ def test_int64_indices_and_uint32_labels_match_reference(monkeypatch) -> None:
                 strict = stage in ("capacity", "map")
                 assert_same(expected[stage], actual[stage], f"case {case} {stage}", strict=strict)
         if not isinstance(actual["downhill"], str):
-            assert actual["downhill"].labels.dtype == np.int64
+            assert actual["downhill"].basin_labels.dtype == np.int64

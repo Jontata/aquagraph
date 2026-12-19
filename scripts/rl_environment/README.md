@@ -46,16 +46,16 @@ the in-process run. It needs `psutil`.
 Aquagraph routes water over the whole DEM, but interventions and observations are limited to the roads in a focus
 square that covers the town. Every GeoDanmark road surface in that square can hold every intervention type.
 
-The agent acts on districts. A district is a group of watersheds that drain together: watersheds are gathered
-downstream, first into the pool they merge with and then to where full pools spill, until the group's catchment
+The agent acts on districts. A district is a set of catchments that spill into one another: catchments are gathered
+downstream, first into the depression they merge with and then to where full depressions spill, until the district's catchment
 reaches `--district-ha`. An intervention's effect therefore stays mostly inside its district. Each year the agent
 picks one intervention type, or none, for each district, and that type is (re)built on all of the district's roads.
 The random agent builds in 2 % of the districts per year.
 
 Each type has a capacity, a cost, a yearly upkeep, a lifetime and an intake, and its capacity decays linearly to zero
 over the lifetime. Every road surface is an Aquagraph capture site. Flow-through types keep the water crossing the road
-up to their capacity: rain on it, runoff from upstream and spill from full pools upstream. Footprint types keep only
-the runoff generated on the road's own cells, up to a storage depth of capacity over area.
+up to their capacity: rain on it, runoff from upstream and spill from full depressions upstream. Footprint types keep only
+the runoff generated on the road's own cells, up to a capacity depth of capacity over area.
 
 | Type                 | Unit             | Capacity | Cost        | Upkeep per year | Lifetime | Intake       |
 | -------------------- | ---------------- | -------- | ----------- | --------------- | -------- | ------------ |
@@ -86,7 +86,7 @@ per worker, its memory after loading the engine and at the end and its own secti
 | `prepare_engine` | Preparing Aquagraph and compiling the capture sites and observations |
 | `save_engine`    | Writing the engine and its manifest (`--save-engine`)             |
 | `load_engine`    | Loading the saved engine and checking its manifest (`--engine`, and in each worker) |
-| `districts`      | Mapping roads to watersheds and grouping districts                |
+| `districts`      | Mapping roads to catchments and grouping districts                |
 | `workers`        | Starting the workers and waiting for all their episodes (`--workers`) |
 | `episode`        | One episode                                                       |
 | `step`           | One year: building, the storm, scoring                            |
@@ -102,7 +102,7 @@ and `Aquagraph.simulate`:
 | 14 × 14 km, 6 km focus | 4 222 | 33 043 | 153       | capture sites     | 546 s            | 29 ms             | 75 ms           |
 | 14 × 14 km, 6 km focus | 4 222 | 33 043 | 153       | before            | 468 s            | 2.7 s             | 4.6 s           |
 
-`evaluate` replays the storm on the compiled graph; its time grows with the rainfall depth, because more pools fill
+`evaluate` replays the storm on the compiled graph; its time grows with the rainfall depth, because more ponds fill
 and spill. Runoff is cached per rainfall depth, so a depth's first storm costs a little more. On 14 × 14 km the run
 peaks at 24.0 GB.
 
@@ -127,11 +127,11 @@ and the captured volume.
 
 ## Limitations
 
-- A road's capacity in each watershed it crosses is one lumped store where the most water crosses the road; a long
+- A road's capacity in each catchment it crosses is one lumped store where the most water crosses the road; a long
   road's planters capture as if they all sat at that point. Types with the same intake on one road add up.
 - Tanks take the water crossing their road, as the original environment assumed; tanks fed by connected roofs are
   not modelled.
-- When two neighbouring pools both fill and merge, the one with the lower watershed ID spills into the other first,
+- When two neighbouring ponds both fill and merge, the one with the lower catchment ID spills into the other first,
   so the planters on that path, not on the reverse one, see the water. The model has no time to say which fills
   first.
 - The reward is a placeholder. Every road counts the same, and there is no traffic model or damage curve.

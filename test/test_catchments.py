@@ -1,4 +1,4 @@
-"""Downhill flow directions: ties, pits, plateaus, NoData and open boundaries."""
+"""Downhill flow directions: ties, sinks, plateaus, NoData and open boundaries."""
 
 import numpy as np
 

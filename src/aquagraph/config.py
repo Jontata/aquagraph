@@ -30,7 +30,9 @@ def load_runoff_model(config_path: str | Path | None = None) -> CurveNumberRunof
     ratio_key = "initial_abstraction_ratio_by_class"
     ratios = {}
     for surface_class, value in _mapping(runoff.get(ratio_key, {}), ratio_key).items():
-        if surface_class not in ("house", "sewered_house", "street", "sewered_street", "unknown", "soil"):
+        if surface_class not in (
+            "house", "sewered_house", "street", "sewered_street", "paved", "sewered_paved", "unknown", "soil",
+        ):
             raise ValueError(f"{ratio_key} has an unknown runoff class {surface_class!r}.")
         ratios[surface_class] = _abstraction_ratio(value, f"{ratio_key}.{surface_class}")
     numbers = _mapping(runoff.get("curve_numbers"), "runoff.curve_numbers")
@@ -51,6 +53,10 @@ def load_runoff_model(config_path: str | Path | None = None) -> CurveNumberRunof
         ),
         sewered_street_curve_number=_curve_number(
             numbers.get("sewered_street"), "Sewered street curve number",
+        ),
+        paved_curve_number=_curve_number(numbers.get("paved", numbers.get("street")), "Paved curve number"),
+        sewered_paved_curve_number=_curve_number(
+            numbers.get("sewered_paved", numbers.get("sewered_street")), "Sewered paved curve number",
         ),
         initial_abstraction_ratio_by_class=ratios,
     )

@@ -19,7 +19,7 @@ class LandscapeInputs:
 
     The terrain stays a path; construction reads only its header. Vector layers
     must share the terrain CRS and hold valid, nonempty geometries. Layers may
-    be empty; soil and sewered may be absent (uncovered ground stays unknown).
+    be empty; soil, sewered and paved may be absent (uncovered ground stays unknown).
     Soil carries an open soil_class label; the runoff config gives each label a curve number.
     """
 
@@ -28,6 +28,7 @@ class LandscapeInputs:
     roads: gpd.GeoDataFrame
     soil: gpd.GeoDataFrame | None = None
     sewered: gpd.GeoDataFrame | None = None
+    paved: gpd.GeoDataFrame | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "terrain", Path(self.terrain))
@@ -42,6 +43,8 @@ class LandscapeInputs:
                 raise ValueError("soil: soil_class must be a nonempty string.")
         if self.sewered is not None:
             _check_layer("sewered", self.sewered, crs, _POLYGONS)
+        if self.paved is not None:
+            _check_layer("paved", self.paved, crs, _POLYGONS)
 
 
 def _terrain_crs(path: Path) -> CRS:

@@ -1,12 +1,15 @@
 import sys
 import warnings
 from pathlib import Path
+from unittest.mock import patch
 
 import geopandas as gpd
 import numpy as np
 import pytest
 import rasterio
 from rasterio.crs import CRS
+from rasterio.enums import ColorInterp
+from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from rasterio.windows import Window
 from shapely.geometry import LineString, box
@@ -18,6 +21,7 @@ from preprocess.elevation import merge_terrain_surface
 from preprocess.fvm_soil import read_soil
 from preprocess.geodanmark import read_buildings, read_roads
 from preprocess.inputs import build_inputs
+from preprocess.orthophoto_paved import classify_paved, read_paved_layer, write_paved_layer
 from preprocess.plandata_sewer import read_sewered
 
 from aquagraph.inputs import LandscapeInputs
@@ -228,4 +232,159 @@ def test_build_inputs_pairs_the_dem_with_every_layer(tmp_path, dem_inputs):
     assert inputs.soil["soil_class"].tolist() == ["A"]
     assert len(inputs.sewered) == 1
     bare = build_inputs(BOUNDS, tmp_path / "bare.tif", **sources)
-    assert bare.soil is None and bare.sewered is None
+    assert bare.soil is None and bare.sewered is None and bare.paved is None
+
+
+def test_paved_layer_is_written_once_and_read_per_area(tmp_path, paved_scene):
+    orthophoto, land = paved_scene
+    layer = tmp_path / "paved.gpkg"
+
+    write_paved_layer(orthophoto, land, layer, cell_size_m=1.0)
+
+    np.testing.assert_array_equal(
+        paved_cells(read_paved_layer(layer, BOUNDS, UTM)), paved_cells(classify_paved(orthophoto, land, 1.0)[0]),
+    )
+    for outside in ((500010, 6299970, 500041, 6299990), (400000, 6200000, 400010, 6200010)):
+        with pytest.raises(ValueError, match="not classified"):
+            read_paved_layer(layer, outside, UTM)
+    with pytest.raises(FileExistsError):
+        write_paved_layer(orthophoto, land, layer, cell_size_m=1.0)
+
+
+def test_build_inputs_reads_paved_from_the_written_layer(tmp_path, dem_inputs):
+    terrain, surface, land = dem_inputs
+    write_layer(
+        land, "vejmidte", vejkategori=["Lille vej"], geometry=[LineString([(500012, 6299980), (500028, 6299980)])],
+    )
+    write_paved_layers(land, lavbebyggelse=[cell_box(0, SIZE, 0, SIZE)])
+    cells = np.tile(np.array(GRASS, dtype=np.uint8), (SIZE, SIZE, 1))
+    cells[20:25, 20:25] = ASPHALT
+    orthophoto = write_orthophoto(tmp_path / "orthophoto.tif", cells)
+    layer = tmp_path / "paved.gpkg"
+    write_paved_layer(orthophoto, land, layer, cell_size_m=1.0)
+
+    inputs = build_inputs(BOUNDS, tmp_path / "dem.tif", terrain=terrain, surface=surface, geodanmark=land, paved=layer)
+
+    expected = np.zeros((20, 20), dtype=bool)
+    expected[10:15, 10:15] = True
+    expected[[10, 10, 14, 14], [10, 14, 10, 14]] = False
+    np.testing.assert_array_equal(paved_cells(inputs.paved), expected)
+
+
+# Orthophoto adapter: a 1 m cell is 4 x 4 pixels of 0.25 m; colours are uniform per cell.
+
+PIXELS_PER_CELL = 4
+GRASS, ASPHALT, SAND = (80, 110, 70, 160), (100, 105, 110, 90), (200, 180, 150, 170)  # red, green, blue, NIR
+PAVED_LAYERS = {
+    "lavbebyggelse": "polygon", "erhverv": "polygon", "tekniskareal": "polygon", "omraadepolygon": "polygon",
+    "soe": "polygon", "skov": "polygon", "kratbevoksning": "polygon", "hede": "polygon", "vaadomraade": "polygon",
+    "jernbane": "line",
+}
+
+
+def cell_box(row_start, row_stop, col_start, col_stop):
+    """Cells [row_start, row_stop) x [col_start, col_stop) of TRANSFORM as one polygon."""
+    left, top = TRANSFORM * (col_start, row_start)
+    right, bottom = TRANSFORM * (col_stop, row_stop)
+    return box(left, bottom, right, top)
+
+
+def write_orthophoto(path, cells, *, count=4, crs=UTM):
+    pixels = np.repeat(np.repeat(cells, PIXELS_PER_CELL, 0), PIXELS_PER_CELL, 1).transpose(2, 0, 1)[:count]
+    transform = TRANSFORM * TRANSFORM.scale(1 / PIXELS_PER_CELL)
+    with rasterio.open(
+        path, "w", driver="GTiff", width=pixels.shape[2], height=pixels.shape[1], count=count, dtype="uint8",
+        crs=crs, transform=transform, tiled=True, blockxsize=16, blockysize=16,
+    ) as image:
+        image.colorinterp = [ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.undefined][:count]
+        image.write(pixels.astype(np.uint8))
+    return path
+
+
+def write_paved_layers(path, **layers):
+    """Every layer the adapter reads; those not given hold one feature far outside the study area."""
+    far = box(400000, 6200000, 400001, 6200001)
+    for name, kind in PAVED_LAYERS.items():
+        default = [LineString(far.exterior.coords[:2])] if kind == "line" else [far]
+        write_layer(path, name, geometry=layers.get(name, default))
+    return path
+
+
+def paved_cells(frame):
+    """The adapter's polygons on the BOUNDS cell grid."""
+    left, _, _, top = BOUNDS
+    if frame.empty:
+        return np.zeros((20, 20), dtype=bool)
+    return rasterize(
+        ((geometry, 1) for geometry in frame.geometry), out_shape=(20, 20),
+        transform=from_origin(left, top, 1, 1), dtype="uint8",
+    ).astype(bool)
+
+
+@pytest.fixture
+def paved_scene(tmp_path):
+    cells = np.tile(np.array(GRASS, dtype=np.uint8), (SIZE, SIZE, 1))
+    cells[12:18, 12:18] = ASPHALT  # block A, partly under woods
+    cells[20:26, 12:18] = SAND
+    cells[20:25, 20:28] = ASPHALT  # block B, only partly built-up
+    cells[27, 13] = ASPHALT  # a single cell, removed by the majority filter
+    land = write_paved_layers(
+        tmp_path / "geodanmark.gpkg",
+        lavbebyggelse=[cell_box(0, SIZE, 0, 24)], skov=[cell_box(12, 15, 15, 18)],
+    )
+    return write_orthophoto(tmp_path / "orthophoto.tif", cells), land
+
+
+def test_paved_needs_grey_low_nir_majority_built_up_and_no_woods(paved_scene):
+    orthophoto, land = paved_scene
+    expected = np.zeros((SIZE, SIZE), dtype=bool)
+    expected[12:18, 12:18] = True
+    expected[[12, 12, 17, 17], [12, 17, 12, 17]] = False  # corners have 4 of 9 votes
+    expected[12:15, 15:18] = False  # woods
+    expected[20:25, 20:24] = True  # built-up stops at column 24
+    expected[[20, 24], [20, 20]] = False
+
+    paved, extent = classify_paved(orthophoto, land, 1.0)
+
+    assert extent.geometry.iloc[0].equals(cell_box(0, SIZE, 0, SIZE))
+    assert paved.crs == UTM and list(paved.columns) == ["geometry"]
+    assert paved.is_valid.all() and paved.geom_type.eq("Polygon").all()
+    np.testing.assert_array_equal(paved_cells(paved), expected[10:30, 10:30])
+
+
+def test_paved_tiles_join_without_seams(paved_scene):
+    whole = paved_cells(classify_paved(*paved_scene, 1.0)[0])
+    for block, tile in ((7, 3), (3, 3), (6, 2)):
+        with (
+            patch("preprocess.orthophoto_paved.BLOCK_CELLS", block),
+            patch("preprocess.orthophoto_paved.TILE_CELLS", tile),
+        ):
+            paved = classify_paved(*paved_scene, 1.0)[0]
+        np.testing.assert_array_equal(paved_cells(paved), whole)
+        assert (paved.bounds.maxx - paved.bounds.minx).max() <= tile
+
+
+def test_paved_excludes_the_railway_bed(tmp_path):
+    cells = np.tile(np.array(ASPHALT, dtype=np.uint8), (SIZE, SIZE, 1))
+    orthophoto = write_orthophoto(tmp_path / "orthophoto.tif", cells)
+    land = write_paved_layers(
+        tmp_path / "geodanmark.gpkg", erhverv=[cell_box(0, SIZE, 0, SIZE)],
+        jernbane=[LineString([(500020, 6299960), (500020, 6300000)])],
+    )
+    expected = np.ones((20, 20), dtype=bool)
+    expected[:, 6:14] = False  # cell centres within 4 m of x = 500020
+
+    np.testing.assert_array_equal(paved_cells(classify_paved(orthophoto, land, 1.0)[0]), expected)
+
+
+def test_paved_rejects_a_cell_size_off_the_pixel_grid(paved_scene):
+    with pytest.raises(ValueError, match="whole number"):
+        classify_paved(*paved_scene, 0.3)
+
+
+@pytest.mark.parametrize(("count", "crs", "message"), [(3, UTM, "four uint8 bands"), (4, None, "projected CRS")])
+def test_paved_rejects_an_image_without_near_infrared_or_projection(tmp_path, count, crs, message):
+    orthophoto = write_orthophoto(tmp_path / "image.tif", np.zeros((SIZE, SIZE, 4), np.uint8), count=count, crs=crs)
+    land = write_paved_layers(tmp_path / "geodanmark.gpkg")
+    with pytest.raises(ValueError, match=message):
+        classify_paved(orthophoto, land, 1.0)

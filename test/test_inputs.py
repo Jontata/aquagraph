@@ -43,6 +43,7 @@ class LandscapeInputsTests(unittest.TestCase):
             "roads": gpd.GeoDataFrame({"width_m": [5.0]}, geometry=[ROAD], crs=CRS),
             "soil": gpd.GeoDataFrame({"soil_class": ["A"]}, geometry=[SQUARE], crs=CRS),
             "sewered": gpd.GeoDataFrame(geometry=[SQUARE], crs=CRS),
+            "paved": gpd.GeoDataFrame(geometry=[SQUARE], crs=CRS),
         }
         layers.update(overrides)
         return layers
@@ -55,13 +56,14 @@ class LandscapeInputsTests(unittest.TestCase):
         layers = self.layers()
         inputs = LandscapeInputs(**layers)
         self.assertEqual(inputs.terrain, self.terrain)
-        for name in ("buildings", "roads", "soil", "sewered"):
+        for name in ("buildings", "roads", "soil", "sewered", "paved"):
             self.assertIs(getattr(inputs, name), layers[name])
 
-    def test_soil_and_sewered_are_optional(self):
-        inputs = LandscapeInputs(**self.layers(soil=None, sewered=None))
+    def test_soil_sewered_and_paved_are_optional(self):
+        inputs = LandscapeInputs(**self.layers(soil=None, sewered=None, paved=None))
         self.assertIsNone(inputs.soil)
         self.assertIsNone(inputs.sewered)
+        self.assertIsNone(inputs.paved)
 
     def test_accepts_empty_layers(self):
         LandscapeInputs(**self.layers(
@@ -83,7 +85,7 @@ class LandscapeInputsTests(unittest.TestCase):
                 self.assert_rejected(message, terrain=terrain)
 
     def test_rejects_bad_layer_frames_and_geometries(self):
-        for name in ("buildings", "roads", "soil", "sewered"):
+        for name in ("buildings", "roads", "soil", "sewered", "paved"):
             frame = self.layers()[name]
             allowed = "must be LineString" if name == "roads" else "must be Polygon"
             other_shape = SQUARE if name == "roads" else ROAD

@@ -23,14 +23,18 @@ from numpy.typing import ArrayLike, NDArray
 from ._kernels.drainage import compile_sites
 from ._kernels.surfaces import label_class_counts
 from .observations import geometries_in_grid, geometry_cells
-from .preparation.surfaces import HOUSE, NODATA, SEWERED_HOUSE, SEWERED_STREET, SOIL_OFFSET, STREET, UNKNOWN
+from .preparation.surfaces import (
+    HOUSE, NODATA, PAVED, SEWERED_HOUSE, SEWERED_PAVED, SEWERED_STREET, SOIL_OFFSET, STREET, UNKNOWN,
+)
 from .routing import CaptureElements
 
 logger = logging.getLogger(__name__)
 
-CLASS_CODES = (UNKNOWN, HOUSE, SEWERED_HOUSE, STREET, SEWERED_STREET)  # CurveNumberRunoff.class_depths_mm order
+CLASS_CODES = (  # CurveNumberRunoff.class_depths_mm order
+    UNKNOWN, HOUSE, SEWERED_HOUSE, STREET, SEWERED_STREET, PAVED, SEWERED_PAVED,
+)
 ROOF_CODES = (HOUSE, SEWERED_HOUSE)
-CODE_COUNT = SEWERED_STREET + 1
+CODE_COUNT = SEWERED_PAVED + 1
 
 
 @dataclass(frozen=True)

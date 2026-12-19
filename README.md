@@ -25,9 +25,9 @@ model accounts for their storage through initial abstraction.
 
 ### Runoff belongs to the contributing watershed
 
-Preprocessing classifies roofs, streets and soil, keeping surface areas for each
+Preprocessing classifies roofs, streets, other paved ground and soil, keeping surface areas for each
 watershed. Curve-number runoff converts rainfall in millimetres into local
-volumes, with separate assumptions for sewered roofs and streets. Sewer status
+volumes, with separate assumptions for sewered roofs, streets and paved ground. Sewer status
 changes runoff generation; it is not a hydraulic sewer-network simulation.
 
 Each event starts dry. Runoff is routed through the depression graph, passing
@@ -101,6 +101,7 @@ inputs = LandscapeInputs(
     roads=roads,            # centrelines with width_m
     soil=soil,              # optional polygons with a soil_class label
     sewered=sewered,        # optional polygons served by a stormwater sewer
+    paved=paved,            # optional polygons of sealed ground outside roofs and roads
 )
 engine = Aquagraph(inputs)  # optional: simulation_boundaries="boundary.gpkg"
 depths_m = engine.simulate(rainfall_mm=52.0)
@@ -111,10 +112,11 @@ bounds. `LandscapeInputs` validates the layers once: the DEM is a tiled single-b
 GeoTIFF with explicit nodata in a projected metre CRS, and every layer shares
 that CRS with valid geometries. Roads are buffered by half their `width_m`.
 Each soil label needs a curve number in the runoff config (`curve_numbers.soil_by_class`; the defaults use
-hydrologic soil groups A-D). Ground without soil coverage is `unknown`. Sewered roofs and streets use the
-sewered curve numbers. The model never sees a data source's field names or
-codes; the adapters in `scripts/preprocess/` produce these layers from
-GeoDanmark, FVM soil and Plandata sewer data.
+hydrologic soil groups A-D). Ground without soil coverage is `unknown`. Paved polygons (driveways, parking,
+yards, paths) rank below roofs and streets and above soil, with their own `paved` curve number (street's by
+default). Sewered roofs, streets and paved ground use the sewered curve numbers. The model never sees a data
+source's field names or codes; the adapters in `scripts/preprocess/` produce these layers from
+GeoDanmark, FVM soil and Plandata sewer data, and paved ground from GeoDanmark's colour-infrared orthophoto.
 Bundled runoff assumptions provide defaults; `runoff_functions` accepts a runoff YAML override, which may
 set `initial_abstraction_ratio_by_class` for per-class initial abstraction. The
 existing public parameter

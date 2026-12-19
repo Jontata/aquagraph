@@ -58,6 +58,8 @@ class CurveNumberRunoff:
     initial_abstraction_ratio: float
     sewered_house_curve_number: float
     sewered_street_curve_number: float
+    paved_curve_number: float
+    sewered_paved_curve_number: float
     initial_abstraction_ratio_by_class: dict[str, float] = field(default_factory=dict)
 
     def initial_abstraction_ratio_for(self, surface_class: str) -> float:
@@ -66,11 +68,13 @@ class CurveNumberRunoff:
         )
 
     def class_depths_mm(self, rainfall_mm: float, soil_classes: tuple[str, ...]) -> list[float]:
-        """Runoff depth of unknown, house, sewered_house, street and sewered_street, then each soil class."""
+        """Runoff depth of unknown, house, sewered_house, street, sewered_street, paved, sewered_paved, then
+        each soil class."""
         named = (
             ("unknown", self.unknown_curve_number), ("house", self.house_curve_number),
             ("sewered_house", self.sewered_house_curve_number), ("street", self.street_curve_number),
-            ("sewered_street", self.sewered_street_curve_number),
+            ("sewered_street", self.sewered_street_curve_number), ("paved", self.paved_curve_number),
+            ("sewered_paved", self.sewered_paved_curve_number),
         )
         soil_ratio = self.initial_abstraction_ratio_for("soil")
         return [
@@ -104,6 +108,8 @@ class CurveNumberRunoff:
                 ("street", self.street_curve_number),
                 ("sewered_street", self.sewered_street_curve_number),
                 ("unknown", self.unknown_curve_number),
+                ("paved", self.paved_curve_number),
+                ("sewered_paved", self.sewered_paved_curve_number),
             )
         ]
         soil_ratio = self.initial_abstraction_ratio_for("soil")
@@ -126,6 +132,7 @@ class CurveNumberRunoff:
             for name, total_area, sewered_area, depths in (
                 ("house", areas.house_area_m2, areas.sewered_house_area_m2, surface_depths[:2]),
                 ("street", areas.street_area_m2, areas.sewered_street_area_m2, surface_depths[2:4]),
+                ("paved", areas.paved_area_m2, areas.sewered_paved_area_m2, surface_depths[5:7]),
             ):
                 total = _number(total_area, f"Leaf {node.node_id} {name} area")
                 sewered = _number(sewered_area, f"Leaf {node.node_id} sewered {name} area")

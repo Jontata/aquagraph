@@ -16,7 +16,8 @@ from affine import Affine
 from shapely.geometry import Polygon
 
 from aquagraph import Aquagraph
-from aquagraph.preparation.surfaces import add_surface_areas
+from aquagraph.capture import CLASS_CODES
+from aquagraph.preparation.surfaces import PAVED, SEWERED_PAVED, add_surface_areas
 from aquagraph.rendering import leaf_water_levels
 from aquagraph.routing import WaterSimulation
 from aquagraph.runoff import curve_number_runoff_mm
@@ -283,6 +284,19 @@ def test_footprint_capture_of_road_runoff_by_sewer_class_up_to_capacity():
     assert model.last_simulation.added_volume_m3 > 0  # Surrounding/roof runoff survives.
     model.simulate(0, footprint_m3=[100])
     assert model.last_captured_volume_m3 == 0
+
+
+def test_footprint_capture_of_paved_runoff_uses_the_paved_classes():
+    classes = np.ones((3, 7), dtype=np.uint16)
+    classes[1, 1:4] = [PAVED, SEWERED_PAVED, 2]
+    model = engine(road_landscape(classes), capture_sites=frame([cells(1, 1, 3, 2)], surface_area=[2.0]))
+    paved_column, sewered_column = CLASS_CODES.index(PAVED), CLASS_CODES.index(SEWERED_PAVED)
+    footprint = model.capture_sites.footprint_areas_m2.sum(axis=0)
+    np.testing.assert_array_equal(footprint[[paved_column, sewered_column]], [1, 1])
+    model._runoff_model = replace(model._runoff_model, paved_curve_number=90, sewered_paved_curve_number=70)
+    model.simulate(100, footprint_m3=[100])
+    expected = sum(curve_number_runoff_mm(100, cn) / 1000 for cn in (90, 70))
+    assert model.last_captured_volume_m3 == pytest.approx(expected)
 
 
 def test_footprint_capture_matches_road_capture_levels():

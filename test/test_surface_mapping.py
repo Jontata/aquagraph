@@ -14,7 +14,7 @@ from aquagraph.inputs import LandscapeInputs
 from aquagraph.preparation import prepare_landscape
 from aquagraph.terrain import build_depression_map
 from aquagraph.preparation.surfaces import (
-    SEWERED_HOUSE, SEWERED_STREET, add_surface_areas, create_surface_mapping, soil_classes,
+    PAVED, SEWERED_HOUSE, SEWERED_PAVED, SEWERED_STREET, add_surface_areas, create_surface_mapping, soil_classes,
 )
 
 SOIL_LABELS = ("A", "B", "C", "D")
@@ -124,6 +124,48 @@ class SurfaceMappingTests(unittest.TestCase):
         expected[(expected == 3) & inside] = SEWERED_STREET
         with patch("aquagraph.preparation.surfaces._TILE_SIZE", 2):
             np.testing.assert_array_equal(self.create(sewered=sewered), expected)
+
+    def test_paved_ranks_below_house_and_street_and_above_soil_and_unknown(self):
+        paved = self.layer([self.cells(0, 6, 0, 6)])
+        expected = self.expected().astype(np.uint16)
+        expected[np.isin(expected, (1, 4, 5))] = PAVED
+        actual = self.create(paved=paved)
+        self.assertEqual(actual.dtype, np.uint16)
+        np.testing.assert_array_equal(actual, expected)
+        with patch("aquagraph.preparation.surfaces._TILE_SIZE", 2):
+            np.testing.assert_array_equal(self.create(paved=paved), expected)
+
+    def test_sewered_layer_splits_paved_pixels_like_house_and_street(self):
+        sewered = self.layer([self.cells(0, 6, 0, 4)])
+        paved = self.layer([self.cells(3, 6, 0, 6)])
+        rows, cols = np.indices(self.valid.shape)
+        inside = cols < 4
+        expected = self.expected().astype(np.uint16)
+        paved_cells = (rows >= 3) & np.isin(expected, (1, 4, 5))
+        expected[(expected == 2) & inside] = SEWERED_HOUSE
+        expected[(expected == 3) & inside] = SEWERED_STREET
+        expected[paved_cells] = PAVED
+        expected[paved_cells & inside] = SEWERED_PAVED
+        with patch("aquagraph.preparation.surfaces._TILE_SIZE", 2):
+            np.testing.assert_array_equal(self.create(sewered=sewered, paved=paved), expected)
+
+    def test_empty_paved_layer_changes_no_class(self):
+        actual = self.create(paved=self.layer([]))
+        np.testing.assert_array_equal(actual, self.expected())
+
+    def test_prepare_landscape_classifies_the_paved_layer(self):
+        terrain = self.root / "flat.tif"
+        height, width = self.valid.shape
+        with rasterio.open(
+            terrain, "w", driver="GTiff", height=height, width=width,
+            count=1, dtype="float32", crs="EPSG:25832", transform=self.transform,
+            nodata=-9999, tiled=True, blockxsize=16, blockysize=16,
+        ) as dataset:
+            dataset.write(np.ones((1, height, width), dtype=np.float32))
+        paved = self.layer([self.cells(0, 6, 0, 6)])
+        inputs = LandscapeInputs(terrain, self.buildings, self.roads, soil=self.soil, paved=paved)
+        mapping = prepare_landscape(inputs).surface_mapping
+        np.testing.assert_array_equal(np.unique(mapping), [2, 3, PAVED])
 
     def test_sewer_data_outside_grid_leaves_every_surface_nonsewered(self):
         sewered = self.layer([self.cells(20, 30, 20, 30)])
@@ -235,12 +277,30 @@ class SurfaceAreaAggregationTests(unittest.TestCase):
         self.assertIs(first.surface_areas, result.capacity_graph.node(1).surface_areas)
         np.testing.assert_array_equal(mapping[1], [1, SEWERED_HOUSE, SEWERED_STREET, 7, 1])
 
+    def test_paved_areas_and_their_sewered_subset_sum_into_parents(self):
+        mapping = self.mapping.astype(np.uint16)
+        mapping[1, 1:4] = [PAVED, SEWERED_PAVED, 7]
+        result = add_surface_areas(self.depressions, mapping, SOIL_LABELS)
+        first, second = result.watersheds
+        self.assertAlmostEqual(first.surface_areas.paved_area_m2, 0.32)
+        self.assertEqual(first.surface_areas.sewered_paved_area_m2, 0.16)
+        self.assertEqual(first.surface_areas.house_area_m2, 0)
+        self.assertEqual(first.surface_areas.street_area_m2, 0)
+        self.assertEqual(second.surface_areas.paved_area_m2, 0)
+        parent = result.capacity_graph.node(3).surface_areas
+        self.assertAlmostEqual(parent.paved_area_m2, 0.32)
+        self.assertEqual(parent.sewered_paved_area_m2, 0.16)
+        for watershed in result.watersheds:
+            self.assertAlmostEqual(
+                watershed.surface_areas.total_area_m2, watershed.catchment_area_m2,
+            )
+
     def test_shape_dtype_and_nodata_must_match_depressions(self):
         for mapping in (
             self.mapping[:, :-1], self.mapping.astype(np.int16),
             np.zeros(self.mapping.shape, dtype=np.uint8),
             np.full(self.mapping.shape, 8, dtype=np.uint8),
-            np.full(self.mapping.shape, 258, dtype=np.uint16),
+            np.full(self.mapping.shape, SEWERED_PAVED + 1, dtype=np.uint16),
         ):
             with (
                 self.subTest(shape=mapping.shape, dtype=mapping.dtype),

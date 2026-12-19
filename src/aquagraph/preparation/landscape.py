@@ -102,7 +102,7 @@ def prepare_landscape(
         open_boundary_mask = domain_mask & ~interior
         del padded, interior, domain_mask
     surface_mapping = create_surface_mapping(
-        inputs.buildings, inputs.roads, soil=inputs.soil, sewered=inputs.sewered,
+        inputs.buildings, inputs.roads, soil=inputs.soil, sewered=inputs.sewered, paved=inputs.paved,
         transform=transform, valid_mask=np.isfinite(elevation),
     )
     depression_map, drainage = build_depression_map_and_drainage(

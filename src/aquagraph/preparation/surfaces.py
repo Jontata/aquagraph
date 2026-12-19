@@ -19,6 +19,8 @@ STREET = 3
 SOIL_OFFSET = STREET + 1
 SEWERED_HOUSE = 256
 SEWERED_STREET = 257
+PAVED = 258
+SEWERED_PAVED = 259
 _TILE_SIZE = 512
 
 
@@ -56,20 +58,20 @@ def create_surface_mapping(
     *,
     soil: gpd.GeoDataFrame | None = None,
     sewered: gpd.GeoDataFrame | None = None,
+    paved: gpd.GeoDataFrame | None = None,
     transform: Affine,
     valid_mask: NDArray[np.bool_],
 ) -> NDArray[np.uint8] | NDArray[np.uint16]:
     """Return temporary classes on the exact depression grid from validated input layers.
 
-    Classes: 0 NoData, 1 unknown ground, 2 house, 3 street, then one code per soil_classes label.
-    Each pixel centre has one class, with priority house > street > soil. Road
-    centrelines are buffered by half their width_m, with round end caps.
+    Classes: 0 NoData, 1 unknown ground, 2 house, 3 street, then one code per soil_classes label,
+    and 258 paved. Each pixel centre has one class, with priority house > street > paved > soil.
+    Road centrelines are buffered by half their width_m, with round end caps.
     Uncovered valid ground remains unknown; different soil classes overlapping
     at an exposed pixel raise an error instead of depending on feature order.
 
-    With a sewered layer, use a temporary uint16 grid: 2/3 are nonsewered
-    house/street and 256/257 are sewered house/street, preserving soil codes.
-    Without it, no sewer connections are assumed and dtype is uint8.
+    With a sewered or paved layer, use a temporary uint16 grid: 256/257/259 are sewered
+    house/street/paved, preserving soil codes. Without either, dtype is uint8.
     """
     if (
         valid_mask.ndim != 2 or not valid_mask.size
@@ -90,7 +92,7 @@ def create_surface_mapping(
     soil_groups = [] if soil is None else [
         (SOIL_OFFSET + labels.index(label), frame) for label, frame in soil.groupby("soil_class")
     ]
-    dtype = np.uint16 if sewered is not None else np.uint8
+    dtype = np.uint16 if sewered is not None or paved is not None else np.uint8
     result = np.empty(valid_mask.shape, dtype=dtype)
     for row in range(0, height, _TILE_SIZE):
         for col in range(0, width, _TILE_SIZE):
@@ -100,10 +102,13 @@ def create_surface_mapping(
             tile = np.where(valid, UNKNOWN, NODATA).astype(dtype)
             tile[valid & _coverage(roads, tile_region, tile_transform, valid.shape)] = STREET
             tile[valid & _coverage(buildings, tile_region, tile_transform, valid.shape)] = HOUSE
+            if paved is not None:
+                tile[(tile == UNKNOWN) & _coverage(paved, tile_region, tile_transform, valid.shape)] = PAVED
             if sewered is not None:
                 connected = _coverage(sewered, tile_region, tile_transform, valid.shape)
                 tile[(tile == HOUSE) & connected] = SEWERED_HOUSE
                 tile[(tile == STREET) & connected] = SEWERED_STREET
+                tile[(tile == PAVED) & connected] = SEWERED_PAVED
             exposed = tile == UNKNOWN
             for soil_class, group in soil_groups:
                 covered = exposed & _coverage(group, tile_region, tile_transform, valid.shape)
@@ -135,10 +140,10 @@ def add_surface_areas(
         raise ValueError("Surface classes must be a uint8/uint16 array matching the depression grid.")
     last_class = STREET + len(soil_labels)
     unused_codes = (surface_mapping > last_class) & (surface_mapping < SEWERED_HOUSE)
-    if np.any(unused_codes) or np.any(surface_mapping > SEWERED_STREET):
-        raise ValueError(f"Surface classes must use codes 0 through {last_class}, 256 or 257.")
+    if np.any(unused_codes) or np.any(surface_mapping > SEWERED_PAVED):
+        raise ValueError(f"Surface classes must use codes 0 through {last_class}, or 256 through 259.")
     graph = depressions.capacity_graph
-    class_count = SEWERED_STREET + 1
+    class_count = SEWERED_PAVED + 1
     leaf_counts, mismatch = label_class_counts(
         depressions.catchment_labels.reshape(-1), surface_mapping.reshape(-1),
         depressions.valid_mask.reshape(-1), graph.leaf_count + 1, class_count, NODATA,
@@ -164,6 +169,8 @@ def add_surface_areas(
             unknown_area_m2=float(node_counts[UNKNOWN] * area),
             sewered_house_area_m2=float(node_counts[SEWERED_HOUSE] * area),
             sewered_street_area_m2=float(node_counts[SEWERED_STREET] * area),
+            paved_area_m2=float((node_counts[PAVED] + node_counts[SEWERED_PAVED]) * area),
+            sewered_paved_area_m2=float(node_counts[SEWERED_PAVED] * area),
         )
     return replace(
         depressions,

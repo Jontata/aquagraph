@@ -14,6 +14,7 @@ from aquagraph import LandscapeInputs
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for the preprocess adapters
 from preprocess.fvm_soil import HSG_BY_JB, read_soil  # noqa: E402
 from preprocess.geodanmark import read_buildings, read_roads  # noqa: E402
+from preprocess.orthophoto_paved import read_paved_layer  # noqa: E402
 from preprocess.plandata_sewer import read_sewered  # noqa: E402
 
 DATA = Path(__file__).resolve().parents[2] / "data"
@@ -31,6 +32,7 @@ def load_inputs(dem):
         dem, read_buildings(geodanmark, bounds, crs), centrelines,
         soil=read_soil(DATA / "land_surface/soil_jb2019.geojson", bounds, crs, HSG_BY_JB),
         sewered=read_sewered(DATA / "drainage/sewer_catchments.geojson", bounds, crs),
+        paved=read_paved_layer(DATA / "land_surface/paved.gpkg", bounds, crs),
     )
     return inputs, centrelines, box(*bounds).buffer(-pixel_m)
 

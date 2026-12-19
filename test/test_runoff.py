@@ -115,6 +115,33 @@ class CatchmentRunoffTests(unittest.TestCase):
         self.assertEqual(volumes[2], 0)
         self.assertEqual(model.leaf_volumes_m3(graph, 0), {1: 0, 2: 0})
 
+    def test_paved_and_sewered_paved_use_their_own_curve_numbers(self):
+        paved = SurfaceAreas(0, 0, {}, 0, paved_area_m2=100, sewered_paved_area_m2=40)
+        graph = replace(self.graph, nodes=tuple(
+            replace(node, surface_areas=paved if node.node_id == 1 else SurfaceAreas(0, 0, {}, 0))
+            for node in self.graph.nodes
+        ))
+        model = replace(self.model, paved_curve_number=79, sewered_paved_curve_number=49)
+        expected = (60 * 48.57698165060495 + 40 * 7.129866901422763) / 1000
+        self.assertAlmostEqual(model.leaf_volumes_m3(graph, 100)[1], expected, places=12)
+        depths = model.class_depths_mm(100, ("A",))
+        self.assertEqual(len(depths), 8)
+        self.assertAlmostEqual(depths[5], 48.57698165060495, places=12)  # paved
+        self.assertAlmostEqual(depths[6], 7.129866901422763, places=12)  # sewered_paved
+        self.assertAlmostEqual(depths[7], 7.129866901422763, places=12)  # soil A, CN 49
+
+    def test_paved_ratio_override_is_its_own_class(self):
+        paved = SurfaceAreas(0, 0, {}, 0, paved_area_m2=1000)
+        graph = replace(self.graph, nodes=tuple(
+            replace(node, surface_areas=paved) if node.node_id == 1 else node
+            for node in self.graph.nodes
+        ))
+        model = replace(self.model, paved_curve_number=50, street_curve_number=50)
+        self.assertEqual(model.leaf_volumes_m3(graph, 10)[1], 0)
+        model = replace(model, initial_abstraction_ratio_by_class={"paved": 0})
+        self.assertAlmostEqual(model.leaf_volumes_m3(graph, 10)[1], 100 / 264)
+        self.assertEqual(model.class_depths_mm(10, ())[3], 0)  # street keeps the global ratio
+
     def test_default_effective_cn_reduces_sewered_runoff_and_handles_dry_events(self):
         mapping = np.ones((3, 5), dtype=np.uint16)
         mapping[1, 1:4] = [256, 257, 6]
@@ -156,9 +183,9 @@ class CatchmentRunoffTests(unittest.TestCase):
         self.assertAlmostEqual(volumes[2], 100 / 391)
 
     def test_sewered_area_must_be_a_finite_nonnegative_subset_of_its_surface(self):
-        for field in ("sewered_house_area_m2", "sewered_street_area_m2"):
+        for field in ("sewered_house_area_m2", "sewered_street_area_m2", "sewered_paved_area_m2"):
             for value in (-1, 11, np.nan, np.inf, "2", True):
-                areas = replace(SurfaceAreas(10, 10, {}, 0), **{field: value})
+                areas = replace(SurfaceAreas(10, 10, {}, 0, paved_area_m2=10), **{field: value})
                 graph = replace(self.graph, nodes=(
                     replace(self.graph.nodes[0], surface_areas=areas), *self.graph.nodes[1:],
                 ))
@@ -216,6 +243,27 @@ class RunoffConfigurationTests(unittest.TestCase):
         self.assertEqual(model.sewered_house_curve_number, 60)
         self.assertEqual(model.sewered_street_curve_number, 75)
 
+    def test_paved_curve_numbers_default_to_street_values_and_can_be_overridden(self):
+        model = load_runoff_model()
+        self.assertEqual(model.paved_curve_number, model.street_curve_number)
+        self.assertEqual(model.sewered_paved_curve_number, model.sewered_street_curve_number)
+        runoff = self.config["runoff"]
+        runoff["curve_numbers"].update(paved=90, sewered_paved=70)
+        runoff["initial_abstraction_ratio_by_class"] = {"paved": 0.05, "sewered_paved": 0.1}
+        self.path.write_text(yaml.safe_dump(self.config), encoding="utf-8")
+        model = load_runoff_model(self.path)
+        self.assertEqual((model.paved_curve_number, model.sewered_paved_curve_number), (90, 70))
+        self.assertEqual(model.initial_abstraction_ratio_for("paved"), 0.05)
+        self.assertEqual(model.initial_abstraction_ratio_for("sewered_paved"), 0.1)
+
+    def test_override_without_paved_curve_numbers_uses_street_values(self):
+        numbers = self.config["runoff"]["curve_numbers"]
+        del numbers["paved"], numbers["sewered_paved"]
+        numbers.update(street=95, sewered_street=80)
+        self.path.write_text(yaml.safe_dump(self.config), encoding="utf-8")
+        model = load_runoff_model(self.path)
+        self.assertEqual((model.paved_curve_number, model.sewered_paved_curve_number), (95, 80))
+
     def test_loads_class_ratios_and_uses_global_ratio_for_omitted_classes(self):
         runoff = self.config["runoff"]
         runoff["initial_abstraction_ratio"] = 0.3
@@ -253,6 +301,8 @@ class RunoffConfigurationTests(unittest.TestCase):
             lambda r: r["curve_numbers"].update(sewered_street=0),
             lambda r: r["curve_numbers"].pop("sewered_house"),
             lambda r: r["curve_numbers"].pop("sewered_street"),
+            lambda r: r["curve_numbers"].update(paved=101),
+            lambda r: r["curve_numbers"].update(sewered_paved=0),
             lambda r: r["curve_numbers"].update(soil_by_class=None),
             lambda r: r["curve_numbers"]["soil_by_class"].update(A=101),
             lambda r: r["curve_numbers"]["soil_by_class"].update({1: 50}),

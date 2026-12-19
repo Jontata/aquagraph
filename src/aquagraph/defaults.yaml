@@ -22,6 +22,8 @@ runoff:
     # Nonsewered impervious surfaces.
     house: 98
     street: 98
+    # Sealed ground outside roofs and roads (driveways, parking, yards): street values until calibrated.
+    paved: 98
     # Effective CNs combine surface losses and diversion by sewers.
     # CN85 is a provisional starting point for both roofs and streets:
     # at P=52 mm it produces about 21.08 mm surface runoff (CN98: 46.26 mm).
@@ -29,6 +31,7 @@ runoff:
     # No extra sewer allowance, duration, time stepping or return-period model.
     sewered_house: 85
     sewered_street: 85
+    sewered_paved: 85
     # Keyed by the soil layer's soil_class labels; defaults are hydrologic
     # soil groups with fair grass cover.
     soil_by_class:

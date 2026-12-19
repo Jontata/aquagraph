@@ -7,8 +7,9 @@ what a step costs.
 
 ## Run
 
-You need the fetched data (`python scripts/fetch all`) and a finished DEM, which `scripts/preprocess/dem.py::write_dem`
-writes: terrain with roofs merged and culverts burned.
+You need the fetched data (`python scripts/fetch all`), the paved layer (`python scripts/fetch orthophoto` and
+`python scripts/preprocess paved`) and a finished DEM, which `scripts/preprocess/dem.py::write_dem` writes: terrain
+with roofs merged and culverts burned.
 
 ```bash
 uv run --no-project --with-editable . --with pyogrio python scripts/rl_environment DEM --episodes 2

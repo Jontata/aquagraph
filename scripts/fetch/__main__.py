@@ -3,7 +3,7 @@
     python scripts/fetch <source> [<source> ...] [--bbox MINX MINY MAXX MAXY] [--data-dir DIR]
     python scripts/fetch all          # every source except orthophoto
 
-    orthophoto  data/imagery/orthophoto.tif               aerial photo, 10 cm, RGB + near-infrared (visual checks only)
+    orthophoto  data/imagery/orthophoto.tif               aerial photo, 10 cm, RGB + near-infrared (paved ground)
     terrain     data/elevation/terrain.tif                ground heights, 0.4 m
     surface     data/elevation/surface.tif                heights incl. buildings and vegetation, 0.4 m
     geodanmark  data/land_surface/geodanmark.gpkg         buildings, roads, water, vegetation, drainage objects

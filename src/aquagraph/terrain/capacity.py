@@ -29,7 +29,7 @@ class SpillConnection:
 
 @dataclass(frozen=True)
 class SurfaceAreas:
-    """Catchment areas in m2; sewered areas are subsets of house/street totals."""
+    """Catchment areas in m2; sewered areas are subsets of house/street/paved totals."""
 
     house_area_m2: float
     street_area_m2: float
@@ -37,6 +37,8 @@ class SurfaceAreas:
     unknown_area_m2: float
     sewered_house_area_m2: float = 0.0
     sewered_street_area_m2: float = 0.0
+    paved_area_m2: float = 0.0
+    sewered_paved_area_m2: float = 0.0
 
     @property
     def nonsewered_house_area_m2(self) -> float:
@@ -49,7 +51,7 @@ class SurfaceAreas:
     @property
     def total_area_m2(self) -> float:
         return math.fsum((
-            self.house_area_m2, self.street_area_m2, self.unknown_area_m2,
+            self.house_area_m2, self.street_area_m2, self.paved_area_m2, self.unknown_area_m2,
             *self.soil_areas_m2.values(),
         ))
 

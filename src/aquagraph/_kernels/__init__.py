@@ -5,8 +5,11 @@ reference implementation bit for bit (test/test_terrain_parity.py).
 """
 
 import numpy as np
-from numba import njit
+from numba import get_num_threads, njit
 from numpy.typing import ArrayLike, NDArray
+
+# Cached callers can enter parallel kernels without initializing Numba's runtime.
+get_num_threads()
 
 kernel = njit(cache=True, nogil=True)
 parallel_kernel = njit(cache=True, nogil=True, parallel=True)

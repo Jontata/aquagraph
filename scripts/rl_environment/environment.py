@@ -15,12 +15,13 @@ class InterventionEnvironment:
 
     Reward: minus the cost of disruption (roads deeper than IMPASSABLE_DEPTH_M), construction and maintenance, in
     million DKK. Built capacity decays linearly to zero over the type's lifetime. The observation is the sum of
-    road depths per district.
+    road depths per district. Depths on roads crossing a culvert cut are measured from the deck.
     """
 
-    def __init__(self, engine, roads, point_roads, road_districts, district_count, timings, seed):
+    def __init__(self, engine, roads, point_roads, deck_cuts, road_districts, district_count, timings, seed):
         self.engine, self.timings = engine, timings
         self.point_roads, self.road_districts, self.district_count = point_roads, road_districts, district_count
+        self.deck_cuts = deck_cuts
         self.length_m = roads.length_m.to_numpy()
         self.units = unit_counts(roads)
         columns = ("m3_per_unit", "dkk_per_unit_year", "lifetime_years")
@@ -42,7 +43,7 @@ class InterventionEnvironment:
         with self.timings("evaluate"):
             point_depths, captured_m3 = evaluate(self.engine, rainfall_mm, self.m3_per_unit * self.units * efficiency)
         depths = np.zeros(len(self.length_m))
-        np.maximum.at(depths, self.point_roads, point_depths)
+        np.maximum.at(depths, self.point_roads, np.maximum(point_depths - self.deck_cuts, 0))
         impassable_m = self.length_m[depths > IMPASSABLE_DEPTH_M].sum()
         reward = -(DKK_PER_IMPASSABLE_ROAD_M * impassable_m + construction_dkk + maintenance_dkk) / 1e6
         self.year += 1

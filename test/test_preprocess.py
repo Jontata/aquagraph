@@ -16,7 +16,7 @@ from shapely.geometry import LineString, box
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from preprocess.culverts import burn_culverts
-from preprocess.dem import write_dem
+from preprocess.dem import cut_path, write_dem
 from preprocess.elevation import merge_terrain_surface
 from preprocess.fvm_soil import read_soil
 from preprocess.geodanmark import read_buildings, read_roads
@@ -156,7 +156,7 @@ def dem_inputs(tmp_path):
     land = tmp_path / "geodanmark.gpkg"
     write_layer(land, "bygning", geometry=[square(14, 14, 4)])
     write_layer(
-        land, "dhmlinje",
+        land, "dhmlinje", brugesHer=["Generel"],
         geometry=[LineString([(*(TRANSFORM * (11.5, 25.5)), 1), (*(TRANSFORM * (28.5, 25.5)), 2)])],
     )
     return (
@@ -183,6 +183,10 @@ def test_dem_equals_core_merge_then_burn_on_the_window(tmp_path, dem_inputs, bur
     with rasterio.open(output) as dem:
         assert dem.profile["tiled"] and np.isnan(dem.nodata) and dem.transform == transform
         np.testing.assert_array_equal(dem.read(1), expected)
+    assert cut_path(output).exists() == burn
+    if burn:
+        with rasterio.open(cut_path(output)) as cut:
+            np.testing.assert_array_equal(cut.read(1), merge_terrain_surface(terrain, surface, land, window=window) - expected)
     LandscapeInputs(output, gpd.GeoDataFrame(geometry=[], crs=UTM),
                     gpd.GeoDataFrame({"width_m": []}, geometry=[], crs=UTM))
 

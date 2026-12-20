@@ -12,6 +12,7 @@ from shapely.geometry import Point, box
 from aquagraph import LandscapeInputs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for the preprocess adapters
+from preprocess.dem import cut_path  # noqa: E402
 from preprocess.fvm_soil import HSG_BY_JB, read_soil  # noqa: E402
 from preprocess.geodanmark import read_buildings, read_roads  # noqa: E402
 from preprocess.orthophoto_paved import read_paved_layer  # noqa: E402
@@ -58,3 +59,16 @@ def observation_points(roads):
     fractions = np.concatenate([(np.arange(count) + 0.5) / count for count in counts])
     points = shapely.line_interpolate_point(roads.centreline.to_numpy()[road], fractions, normalized=True)
     return gpd.GeoDataFrame(geometry=points, crs=roads.crs), road
+
+
+def deck_cuts_m(points, dem):
+    """Culvert cut under each point whose road height is nearer the uncut ground (a deck) than the cut floor."""
+    cuts = cut_path(dem)
+    if not cuts.exists():
+        raise FileNotFoundError(f"{cuts} is missing; rebuild {dem} with preprocess.dem.write_dem.")
+    xy = list(zip(points.geometry.x, points.geometry.y))
+    with rasterio.open(dem) as floor, rasterio.open(cuts) as cut:
+        ground = np.array([value[0] for value in floor.sample(xy)], float)
+        depth = np.array([value[0] for value in cut.sample(xy)], float)
+    on_deck = points.geometry.z.to_numpy() > ground + depth / 2
+    return np.where(on_deck, depth, 0.0)

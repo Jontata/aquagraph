@@ -21,7 +21,7 @@ from districts import district_of_roads
 from environment import InterventionEnvironment
 from episodes import run_episodes
 from flood_model import engine_manifest, load_engine, prepare_engine, road_catchments, save_engine
-from landscape import TOWN_CENTRE, focus_roads, load_inputs, observation_points
+from landscape import TOWN_CENTRE, deck_cuts_m, focus_roads, load_inputs, observation_points
 from timing import Timings
 
 
@@ -59,6 +59,7 @@ def main():
         inputs, centrelines, grid = load_inputs(args.dem)
         roads = focus_roads(centrelines, grid, args.focus_km, args.focus_centre)
         points, point_roads = observation_points(roads)
+        deck_cuts = deck_cuts_m(points, args.dem)
     manifest = None
     if args.engine is not None or args.save_engine is not None:
         with timings("manifest"):
@@ -81,7 +82,7 @@ def main():
         "roads_in_districts": int((road_districts >= 0).sum()),
     }), flush=True)
 
-    environment_args = (roads, point_roads, road_districts, district_count)
+    environment_args = (roads, point_roads, deck_cuts, road_districts, district_count)
     if args.workers:
         from workers import run_workers  # psutil is only needed here
 

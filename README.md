@@ -11,9 +11,13 @@ application.
 
 The model takes one finished DEM. Preprocessing (`scripts/preprocess/dem.py`)
 builds it from bare-ground terrain, with surface elevations inside building
-footprints as roof obstacles, then burns GeoDanmark `dhmlinje`
-hydrological-correction lines into it. Interpolated line elevations open paths
-through embankments with unlimited culvert capacity.
+footprints as roof obstacles, then burns GeoDanmark's hydrological adaptation
+objects into it. A `dhmlinje` line cuts a two-cell groove at its interpolated
+vertex elevations; a `dhmhestesko` horseshoe carries the terrain profile under its
+crossbar through a bridge or underpass. Stream stretches the terrain still dams
+near a road, railway or adaptation object get a groove at the stream's height.
+All open paths through embankments with unlimited culvert capacity; the depth cut
+per cell is written next to the DEM so road depths can be read from the deck.
 Eight-neighbour downhill routing assigns each cell to the basin of the sink it drains to.
 Equal-height plateaus are routed together without changing their elevations.
 

@@ -7,7 +7,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 from affine import Affine
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LineString, MultiPoint, MultiPolygon, Point, Polygon
 
 from aquagraph import Aquagraph
 from aquagraph.preparation.surfaces import add_surface_areas
@@ -65,24 +65,21 @@ def test_point_queries_equal_raster_including_merged_ponds_and_outside():
         render_depths(query.last_simulation)
 
 
-def test_float16_observations_equal_the_float16_raster():
+@pytest.mark.parametrize("depth_dtype", [np.float16, np.float32])
+@pytest.mark.parametrize("columns", [[], [5, 2, 1, 2, 0, 3]])
+def test_point_queries_preserve_order_duplicates_and_individual_depths(depth_dtype, columns):
     data = prepared()
-    points = frame([Point(TRANSFORM * (col + 0.5, 1.5)) for col in range(7)])
-    raster = engine(data, depth_dtype=np.float16).simulate(2000)
-    observed = engine(data, observations=points, retain_raster=False, depth_dtype=np.float16).simulate(2000)
-    assert observed.dtype == np.float16 and observed.any()
-    np.testing.assert_array_equal(observed, raster[1])
-
-
-def test_region_queries_preserve_maximum_and_exclude_all_roofs():
-    data = prepared()
-    data.surface_mapping[1, 5] = 256
-    query = engine(data, observations=frame([polygon(1, 1, 6, 2)]), retain_raster=False)
-    raster = engine(data)
-    for rain in (0, 100, 2000):
-        depths = raster.simulate(rain)[1, [1, 2, 4]]
-        assert query.simulate(rain)[0] == depths.max()
-    assert len(query.observations.leaf_ids) <= data.depression_map.capacity_graph.leaf_count
+    points = frame([Point(TRANSFORM * (col + 0.5, 1.5)) for col in columns])
+    points.index = np.arange(len(points))[::-1]
+    query = engine(data, observations=points, retain_raster=False, depth_dtype=depth_dtype)
+    raster = engine(data, depth_dtype=depth_dtype)
+    for rain in (0, 2000, 10000, 52):
+        expected = raster.simulate(rain)[1, columns]
+        simulated = query.simulate(rain)
+        evaluated = query.evaluate(rain).depths_m
+        assert simulated.dtype == evaluated.dtype == depth_dtype
+        np.testing.assert_array_equal(simulated, expected)
+        np.testing.assert_array_equal(evaluated, expected)
 
 
 def test_graph_only_releases_preprocessing_grids():
@@ -99,26 +96,37 @@ def test_graph_only_releases_preprocessing_grids():
 
 @pytest.mark.parametrize("geometry", [
     Point(0, 0), Point(500007, 6299999),
-    polygon(0, 0, 8, 2), polygon(3, 1, 4, 2),
 ])
-def test_invalid_or_roof_only_observations_fail(geometry):
-    with pytest.raises(ValueError):
+def test_outside_point_observations_fail(geometry):
+    with pytest.raises(ValueError, match="outside"):
         engine(prepared(), observations=frame([geometry]), retain_raster=False)
+
+
+@pytest.mark.parametrize("geometry", [
+    polygon(1, 1, 3, 2),
+    MultiPolygon([polygon(1, 1, 3, 2)]),
+    MultiPoint([Point(TRANSFORM * (1.5, 1.5)), Point(TRANSFORM * (2.5, 1.5))]),
+    LineString([TRANSFORM * (1.5, 1.5), TRANSFORM * (2.5, 1.5)]),
+])
+def test_non_point_observations_are_rejected(geometry):
+    with pytest.raises(ValueError, match="Point|points"):
+        engine(prepared(), observations=frame([Point(TRANSFORM * (1.5, 1.5)), geometry]))
 
 
 def test_rotated_grid_queries_match_raster():
     transform = TRANSFORM * Affine.rotation(20)
     data = prepared(transform=transform)
     query = engine(data, observations=frame([
-        Point(transform * (1.5, 1.5)), polygon(1, 1, 3, 2, transform),
+        Point(transform * (1.5, 1.5)), Point(transform * (2.5, 1.5)),
     ]))
     raster = engine(data).simulate(2000)
-    np.testing.assert_array_equal(query.simulate(2000), [raster[1, 1], raster[1, 1:3].max()])
+    np.testing.assert_array_equal(query.simulate(2000), [raster[1, 1], raster[1, 2]])
 
 
 def test_nodata_observation_is_not_silently_treated_as_dry():
     data = prepared()
     data.depression_map.valid_mask[1, 2] = False
-    for geometry in (Point(TRANSFORM * (2.5, 1.5)), polygon(1, 1, 3, 2)):
-        with pytest.raises(ValueError, match="NoData"):
-            engine(data, observations=frame([geometry]), retain_raster=False)
+    with pytest.raises(ValueError, match="NoData"):
+        engine(data, observations=frame([
+            Point(TRANSFORM * (1.5, 1.5)), Point(TRANSFORM * (2.5, 1.5)),
+        ]), retain_raster=False)

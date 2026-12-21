@@ -19,10 +19,12 @@ from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from rasterio.features import geometry_mask
+from rasterio.windows import Window, transform as window_transform
 
 from ._kernels.flow_paths import compile_sites
 from ._kernels.surfaces import label_class_counts
-from .observations import geometries_in_grid, geometry_cells
+from .observations import geometries_in_grid
 from .preparation.surfaces import (
     HOUSE, NODATA, PAVED, SEWERED_HOUSE, SEWERED_PAVED, SEWERED_STREET, SOIL_OFFSET, STREET, UNKNOWN,
 )
@@ -158,11 +160,31 @@ class SiteRunoff:
         return math.fsum((*self.direct_m3, *self.local_m3))
 
 
+def _geometry_cells(geometry, shape, transform):
+    """Rasterize only a geometry's local window, including rotated grids."""
+    inverse = ~transform
+    corners = [inverse * (x, y) for x, y in geometry.envelope.exterior.coords]
+    columns, rows = np.asarray(corners).T
+    left, top = np.floor([columns.min(), rows.min()]).astype(int)
+    right, bottom = np.ceil([columns.max(), rows.max()]).astype(int)
+    left, top = max(left, 0), max(top, 0)
+    right, bottom = min(right, shape[1]), min(bottom, shape[0])
+    if right <= left or bottom <= top:
+        return np.array([], dtype=int), np.array([], dtype=int)
+    window = Window(left, top, right - left, bottom - top)
+    mask = geometry_mask(
+        [geometry], out_shape=(bottom - top, right - left),
+        transform=window_transform(window, transform), invert=True,
+    )
+    rr, cc = np.nonzero(mask)
+    return rr + top, cc + left
+
+
 def _owned_cells(sites, labels, classes, transform, shape):
     """Sorted cells of retained catchments covered by the sites, outside roofs, and the first site covering each."""
     cells, owners = [np.empty(0, np.int64)], [np.empty(0, np.int64)]
     for index, geometry in enumerate(sites.geometry):
-        rows, cols = geometry_cells(geometry, shape, transform)
+        rows, cols = _geometry_cells(geometry, shape, transform)
         cells.append(rows.astype(np.int64) * shape[1] + cols)
         owners.append(np.full(rows.size, index, np.int64))
     cells, owners = np.concatenate(cells), np.concatenate(owners)

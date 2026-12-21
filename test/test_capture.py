@@ -13,7 +13,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 from affine import Affine
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 
 from aquagraph import Aquagraph
 from aquagraph.capture import CLASS_CODES
@@ -122,7 +122,7 @@ def test_an_element_keeps_at_most_its_capacity_and_its_inflow(capacity):
 
 
 def test_an_inactive_element_passes_its_full_inflow_on():
-    model = corridor_engine(observations=frame([cells(col, 1, col + 1, 2) for col in range(1, 10)]))
+    model = corridor_engine(observations=frame([Point(TRANSFORM * (col + 0.5, 1.5)) for col in range(1, 10)]))
     without = model.simulate(STORM_MM)
     ponded, outflow = model.last_simulation.ponded_volume_m3, model.last_simulation.outflow_m3
     np.testing.assert_allclose(model.simulate(STORM_MM, flow_through_m3=[0.0, 0.0]), without, rtol=1e-12)

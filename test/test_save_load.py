@@ -53,7 +53,9 @@ def test_engines_with_rasters_are_not_saved(tmp_path):
     assert not (tmp_path / "engine.pkl").exists()
 
 
-@pytest.mark.parametrize("saved", [{"format": SAVE_FORMAT + 1, "state": {}}, {"state": {}}, [1, 2]])
+@pytest.mark.parametrize("saved", [
+    {"format": SAVE_FORMAT - 1, "state": {}}, {"format": SAVE_FORMAT + 1, "state": {}}, {"state": {}}, [1, 2],
+])
 def test_files_of_another_format_are_refused(tmp_path, saved):
     path = tmp_path / "engine.pkl"
     path.write_bytes(pickle.dumps(saved))

@@ -40,14 +40,13 @@ recorded as outflow.
 
 ### Observe assets without retaining a full-area raster
 
-Optional point or polygon observations are registered during initialization.
-Points observe their raster cells. Polygons observe ground-cell centres,
-excluding roofs, and return the maximum depth in each region.
-
-Queries are compressed to catchment IDs and minimum ground elevations. At
-runtime they use the pond levels, including merged ponds. This preserves
-the region's maximum depth under the pond model without revisiting its cells.
-Aquagraph does not attach damage functions or asset-specific meaning to queries.
+Optional observations are registered during initialization as individual `Point`
+geometries. Each point observes its raster cell and retains only its catchment ID
+and ground elevation. At runtime, depths follow input row order and use the pond
+levels, including merged ponds. Duplicate points retain separate output entries.
+Polygon and `MultiPoint` observations are rejected: sampling regions, filtering
+roofs and aggregating point depths belong to the caller. Aquagraph does not attach
+damage functions or asset-specific meaning to queries.
 
 With observations and `retain_raster=False`, the engine releases full-area
 grids after preprocessing. Storms then use only the graph, level-volume curves and
@@ -127,7 +126,7 @@ existing public parameter
 `minimum_depression_volume_m3` controls depression simplification.
 
 For graph-only operation, also pass `observations` as a georeferenced
-GeoDataFrame and `retain_raster=False`. The result is a one-dimensional depth
+GeoDataFrame of `Point` geometries and `retain_raster=False`. The result is a one-dimensional depth
 vector in observation row order. For capture, pass `capture_sites` with
 polygon geometry and an optional positive nominal `surface_area` in square
 metres, then supply `flow_through_m3` and/or `footprint_m3` (one per site) to
@@ -135,8 +134,8 @@ metres, then supply `flow_through_m3` and/or `footprint_m3` (one per site) to
 
 For many layouts on one engine, such as reinforcement-learning steps,
 `engine.evaluate(rainfall_mm, flow_through_m3=..., footprint_m3=...)` runs the
-same event on a compiled replay of the graph. It returns the deepest water per
-observation and the generated, captured, ponded and outflow volumes, without
+same event on a compiled replay of the graph. It returns water depth at each
+observation point and the generated, captured, ponded and outflow volumes, without
 rasters or per-node snapshots, and caches runoff per rainfall depth.
 
 `engine.save(path)` writes a graph-only engine to a file and
@@ -145,6 +144,7 @@ event or the replay buffers, so each worker of a training run loads the engine
 instead of preparing it. Engines with rasters are not saved. The file is a
 pickle: load only files you wrote. `load` refuses a file written with another
 `aquagraph.model.SAVE_FORMAT`; save again after changing the model code.
+Engines saved before point-only observations must be prepared and saved again.
 
 `depth_dtype` is the dtype of every depth the engine stores or returns
 (`depression_map.depth_at_spill_m`, rasters, observation vectors): `np.float32`

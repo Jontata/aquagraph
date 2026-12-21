@@ -18,7 +18,7 @@ RUNOFF_CACHE_SIZE = 64  # rainfall depths; the RL environment draws 40
 
 @dataclass(frozen=True)
 class Evaluation:
-    """One event: the deepest water per observation and its volumes in m3.
+    """One event: water depth at each observation point and its volumes in m3.
 
     generated = captured + ponded + outflow; captured counts footprint and flow-through capture.
     """
@@ -46,15 +46,13 @@ class LayoutEvaluator:
         self.packed = PackedGraph.of(graph, sites.elements if sites is not None else None)
         self.state = ReplayState.dry(self.packed)
         if observations is None:
-            observations = Observations(0, *(np.empty(0, dtype) for dtype in (np.intp, np.intp, float)))
+            observations = Observations(np.empty(0, np.intp), np.empty(0))
         observed, slots = np.unique(observations.leaf_ids, return_inverse=True)
-        slots = slots.astype(np.int64) - (observed[0] == 0 if observed.size else 0)
         self._observed_leaves = observed[observed > 0].astype(np.int64)
-        self._pair_slots = np.where(observations.leaf_ids > 0, slots, -1).astype(np.int64)
-        self._pair_ground = np.asarray(observations.ground_m, dtype=np.float64)
-        self._pair_outputs = np.asarray(observations.output_indices, dtype=np.int64)
+        self._point_slots = slots.astype(np.int64) - (observed[0] == 0 if observed.size else 0)
+        self._ground_m = np.asarray(observations.ground_m, dtype=np.float64)
         self._levels = np.empty(self._observed_leaves.size)
-        self._depths = np.empty(observations.count)
+        self._depths = np.empty(observations.leaf_ids.size)
         self._runoff: dict[tuple[float, bool], tuple[SiteRunoff, float]] = {}
 
     def _event_runoff(self, rainfall_mm: float, by_site: bool) -> tuple[SiteRunoff, float]:
@@ -101,7 +99,7 @@ class LayoutEvaluator:
             raise RuntimeError("Water-volume accounting failed to conserve mass.")
         packed = self.packed
         check_status(kernels.observation_depths(
-            self._observed_leaves, self._pair_slots, self._pair_ground, self._pair_outputs, packed.parent,
+            self._observed_leaves, self._point_slots, self._ground_m, packed.parent,
             packed.capacity_m3, packed.minimum_volume_m3, packed.curve_offsets, packed.curve_volume_m3,
             packed.curve_level_m, self.state.incremental_m3, self.state.active, self._levels, self._depths,
         ))

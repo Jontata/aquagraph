@@ -61,7 +61,7 @@ def test_capture_layouts_evaluate_as_simulate_does():
 
 
 def test_corridor_capture_and_reuse_across_calls():
-    model = corridor_engine(observations=frame([cells(col, 1, col + 1, 2) for col in range(1, 10)]))
+    model = corridor_engine(observations=frame([Point(TRANSFORM * (col + 0.5, 1.5)) for col in range(1, 10)]))
     first = model.evaluate(STORM_MM, flow_through_m3=[40.0, 20.0])
     assert first.captured_m3 == pytest.approx(60)
     assert model.evaluate(STORM_MM).captured_m3 == 0  # each call starts dry, with empty elements

@@ -22,7 +22,7 @@ from .preparation.surfaces import soil_classes
 if TYPE_CHECKING:
     import geopandas as gpd
 
-SAVE_FORMAT = 2  # Bump when a saved class (CapacityGraph, CaptureSites, Observations, runoff model) changes.
+SAVE_FORMAT = 3  # Bump when a saved class (CapacityGraph, CaptureSites, Observations, runoff model) changes.
 EVENT_STATE = ("_evaluator", "last_simulation", "last_captured_volume_m3", "last_generated_volume_m3")
 
 
@@ -44,6 +44,7 @@ class Aquagraph:
         """Prepare catchments in memory, retaining no source elevation arrays.
 
         depth_dtype, np.float32 or np.float16, is the dtype of every stored or returned depth.
+        observations are Point geometries; outputs follow their input row order.
         capture_sites are polygons (optional nominal surface_area in m2) where capture
         elements can sit; simulate and evaluate take their capacities in row order.
         """
@@ -111,7 +112,7 @@ class Aquagraph:
 
         Caller supplies rainfall depth in mm; no event or return period is sampled.
         Starts dry, using class/sewer-specific CNs and instantaneous fill/spill/merge.
-        Raster NoData stays NaN; registered queries return a 1D depth vector.
+        Raster NoData stays NaN; registered points return a 1D depth vector.
         No pond emptying or time stepping is modeled. flow_through_m3 and
         footprint_m3 are capture capacities per site (capture.CaptureSites);
         either routes the event through the capture elements.
@@ -149,7 +150,7 @@ class Aquagraph:
     def evaluate(self, rainfall_mm: float, *, flow_through_m3=None, footprint_m3=None) -> Evaluation:
         """simulate's event on the compiled replay, for evaluating many layouts (e.g. RL steps).
 
-        Returns the deepest water per observation (empty without observations) and the generated,
+        Returns water depth per observation point (empty without observations) and the generated,
         captured, ponded and outflow volumes; renders no raster and records no last_simulation.
         Ponds match simulate's float for float when both get capacities or neither does (with
         capacities, runoff is summed per site and class, which differs in the last bits). Runoff

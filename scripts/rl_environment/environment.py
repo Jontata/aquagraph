@@ -8,7 +8,6 @@ from storms import draw_rainfall_mm
 
 IMPASSABLE_DEPTH_M = 0.3
 DKK_PER_IMPASSABLE_ROAD_M = 1000.0
-DKK_PER_BUILDING_M2 = 1257.0  # footprint area stands in for BBR built area, at the OS2 residential rate
 FLOODED_DEPTH_M = np.float32(0.20)
 FLOODED_SHARE = 0.05
 
@@ -20,7 +19,7 @@ def flooded_share(building_index, depths, sample_counts):
 
 
 def flooded_mask(building_index, depths, sample_counts):
-    """Buildings where at least FLOODED_SHARE of ground samples reach FLOODED_DEPTH_M (maat's 5% rule)."""
+    """Buildings where at least FLOODED_SHARE of ground samples reach FLOODED_DEPTH_M."""
     return flooded_share(building_index, depths, sample_counts) >= FLOODED_SHARE
 
 
@@ -28,7 +27,7 @@ class InterventionEnvironment:
     """An action is one intervention index per district, -1 for none; the type is (re)built on all its roads.
 
     Reward: minus the cost of disruption (roads deeper than IMPASSABLE_DEPTH_M), building damage, construction and
-    maintenance, in million DKK. A building counts as flooded (maat's 5% rule) once at least FLOODED_SHARE of its
+    maintenance, in million DKK. A building counts as flooded once at least FLOODED_SHARE of its
     ground samples reach FLOODED_DEPTH_M, and its damage is then counted in full. Built capacity decays linearly to
     zero over the type's lifetime. The observation is the sum of road depths per district. Depths on roads crossing
     a culvert cut are measured from the deck.
@@ -46,7 +45,7 @@ class InterventionEnvironment:
             INTERVENTIONS[column].to_numpy()[:, None] for column in columns
         )
         self.building_index = building_index
-        self.building_losses_dkk = buildings.geometry.area.to_numpy() * DKK_PER_BUILDING_M2
+        self.building_losses_dkk = buildings.damage_dkk.to_numpy()
         self.sample_counts = np.bincount(building_index, minlength=len(buildings))
         self.rng = np.random.default_rng(seed)
 

@@ -25,8 +25,8 @@ from environment import InterventionEnvironment
 from episodes import run_episodes
 from flood_model import engine_manifest, load_engine, prepare_engine, road_catchments, save_engine
 from landscape import (
-    TOWN_CENTRE, deck_cuts_m, focus_buildings, focus_roads, load_inputs, observation_points,
-    sample_building_bands,
+    TOWN_CENTRE, deck_cuts_m, focus_buildings, focus_roads, load_inputs, load_priced_buildings,
+    observation_points, sample_building_bands,
 )
 from timing import Timings
 
@@ -66,7 +66,9 @@ def main():
         roads = focus_roads(centrelines, grid, args.focus_km, args.focus_centre)
         points, point_roads = observation_points(roads)
         deck_cuts = deck_cuts_m(points, args.dem)
-        buildings = focus_buildings(inputs.buildings, args.focus_km, args.focus_centre)
+        buildings = focus_buildings(load_priced_buildings(args.dem), args.focus_km, args.focus_centre)
+        unmodelled = buildings[~buildings.has_wall]
+        buildings = buildings[buildings.has_wall]
         building_points, building_index = sample_building_bands(buildings, args.dem, inputs.buildings)
         kept = np.unique(building_index)
         buildings_dropped = len(buildings) - len(kept)
@@ -95,6 +97,7 @@ def main():
         "roads_in_districts": int((road_districts >= 0).sum()),
         "buildings": len(buildings), "building_samples": len(building_points),
         "buildings_dropped": buildings_dropped,
+        "unmodelled_buildings": len(unmodelled), "unmodelled_exposure_dkk": unmodelled.damage_dkk.sum(),
     }), flush=True)
 
     environment_args = (roads, point_roads, deck_cuts, road_districts, district_count, buildings, building_index)

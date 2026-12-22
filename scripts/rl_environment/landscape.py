@@ -13,6 +13,7 @@ from shapely.geometry import Point, box
 from aquagraph import LandscapeInputs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for the preprocess adapters
+from preprocess.bbr import read_priced_buildings  # noqa: E402
 from preprocess.dem import cut_path  # noqa: E402
 from preprocess.fvm_soil import HSG_BY_JB, read_soil  # noqa: E402
 from preprocess.geodanmark import read_buildings, read_roads  # noqa: E402
@@ -21,7 +22,7 @@ from preprocess.plandata_sewer import read_sewered  # noqa: E402
 
 DATA = Path(__file__).resolve().parents[2] / "data"
 OBSERVATION_SPACING_M = 10
-BAND_M = 0.8  # width of a building's ground-observation band (maat's 5% rule)
+BAND_M = 0.8  # width of a building's ground-observation band
 TOWN_CENTRE = (550960, 6304250)  # EPSG:25832, the middle of the town's traffic zones
 
 
@@ -38,6 +39,15 @@ def load_inputs(dem):
         paved=read_paved_layer(DATA / "land_surface/paved.gpkg", bounds, crs),
     )
     return inputs, centrelines, box(*bounds).buffer(-pixel_m)
+
+
+def load_priced_buildings(dem):
+    """Footprints on the DEM with their flood damage_dkk and has_wall, whether the DEM shows the building."""
+    path = DATA / "land_surface/buildings.gpkg"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} is missing; run scripts/fetch bbr and scripts/preprocess buildings.")
+    with rasterio.open(dem) as source:
+        return read_priced_buildings(path, tuple(source.bounds), source.crs)
 
 
 def focus_roads(centrelines, grid, side_km, centre=TOWN_CENTRE):

@@ -54,6 +54,15 @@ def get_json(url: str, params: dict) -> dict:
     return json.loads(get_bytes(url, params))
 
 
+def post_json(url: str, params: dict, body: dict) -> dict:
+    def request():
+        post = urllib.request.Request(f"{url}?{urllib.parse.urlencode(params)}", json.dumps(body).encode(),
+                                      {"Content-Type": "application/json"})
+        with urllib.request.urlopen(post, timeout=TIMEOUT_SECONDS) as response:
+            return json.load(response)
+    return with_retries(request, url)
+
+
 def download_file(url: str, params: dict, target: Path, expected_bytes: int) -> None:
     partial = target.with_name(target.name + ".part")
 

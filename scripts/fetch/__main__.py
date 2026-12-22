@@ -7,6 +7,7 @@
     terrain     data/elevation/terrain.tif                ground heights, 0.4 m
     surface     data/elevation/surface.tif                heights incl. buildings and vegetation, 0.4 m
     geodanmark  data/land_surface/geodanmark.gpkg         buildings, roads, water, vegetation, drainage objects
+    bbr         data/land_surface/bbr.json                building register: use, built area, status, point
     soil        data/land_surface/soil_jb2019.geojson     topsoil types (JB number)
     sewer       data/drainage/sewer_catchments.geojson    sewer catchments with sewer type
 
@@ -17,6 +18,7 @@ an interrupted run resumes from the tiles. A source whose merged file exists is 
 import argparse
 from pathlib import Path
 
+import datafordeler_bbr
 import datafordeler_geodanmark
 import datafordeler_raster
 import fvm_soil
@@ -28,6 +30,7 @@ SOURCES = {
     "terrain": datafordeler_raster,
     "surface": datafordeler_raster,
     "geodanmark": datafordeler_geodanmark,
+    "bbr": datafordeler_bbr,
     "soil": fvm_soil,
     "sewer": plandata_sewer,
 }

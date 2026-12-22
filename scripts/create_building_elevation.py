@@ -10,6 +10,7 @@ from rasterio.enums import Resampling
 from rasterio.plot import plotting_extent
 from rasterio.windows import Window
 
+from plot_volume_depressions import TOWN_DETAIL_LAT_LON
 from preprocess.elevation import _iter_merged_tiles, _read_buildings
 
 matplotlib.use("Agg")
@@ -75,11 +76,11 @@ def plot_elevations(paths: tuple[Path, Path, Path], output_path: Path) -> None:
     overview = []
     detail = []
     with rasterio.open(paths[0]) as source:
-        # The detail rectangle used by the existing depression comparison.
         from rasterio.warp import transform_bounds
         from rasterio.windows import from_bounds
 
-        bounds = transform_bounds("EPSG:4326", source.crs, 9.851881, 56.892981, 9.854063, 56.894049)
+        north, west, south, east = TOWN_DETAIL_LAT_LON
+        bounds = transform_bounds("EPSG:4326", source.crs, west, south, east, north)
         requested = from_bounds(*bounds, transform=source.transform)
         start_col, start_row = int(np.floor(requested.col_off)), int(np.floor(requested.row_off))
         end_col = int(np.ceil(requested.col_off + requested.width))

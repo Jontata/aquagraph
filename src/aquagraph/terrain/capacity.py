@@ -41,14 +41,6 @@ class SurfaceAreas:
     sewered_paved_area_m2: float = 0.0
 
     @property
-    def nonsewered_house_area_m2(self) -> float:
-        return self.house_area_m2 - self.sewered_house_area_m2
-
-    @property
-    def nonsewered_street_area_m2(self) -> float:
-        return self.street_area_m2 - self.sewered_street_area_m2
-
-    @property
     def total_area_m2(self) -> float:
         return math.fsum((
             self.house_area_m2, self.street_area_m2, self.paved_area_m2, self.unknown_area_m2,

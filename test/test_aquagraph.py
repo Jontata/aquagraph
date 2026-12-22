@@ -131,7 +131,6 @@ class AquagraphInitializationTests(unittest.TestCase):
             areas = catchment.surface_areas
             self.assertGreater(areas.sewered_house_area_m2, 0)
             self.assertEqual(areas.sewered_house_area_m2, areas.house_area_m2)
-            self.assertEqual(areas.nonsewered_house_area_m2, 0)
             self.assertEqual(areas.house_area_m2, original.surface_areas.house_area_m2)
             self.assertEqual(areas.total_area_m2, original.surface_areas.total_area_m2)
         with patch("geopandas.read_file", side_effect=AssertionError("Must not reload sewers")):

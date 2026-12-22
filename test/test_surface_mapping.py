@@ -269,8 +269,6 @@ class SurfaceAreaAggregationTests(unittest.TestCase):
         self.assertEqual(parent.sewered_street_area_m2, 0.16)
         for node in result.capacity_graph.nodes:
             areas = node.surface_areas
-            self.assertEqual(areas.nonsewered_house_area_m2, 0)
-            self.assertEqual(areas.nonsewered_street_area_m2, 0)
             self.assertEqual(areas.house_area_m2, areas.sewered_house_area_m2)
             self.assertEqual(areas.street_area_m2, areas.sewered_street_area_m2)
         self.assertAlmostEqual(parent.total_area_m2, 0.48)

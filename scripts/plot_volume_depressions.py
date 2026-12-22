@@ -30,7 +30,7 @@ from matplotlib.ticker import ScalarFormatter
 
 ROOT = Path(__file__).resolve().parents[1]
 THRESHOLDS_M3 = (0.1, 0.5, 1, 5, 10)
-BOUNDS = (56.894049, 9.851881, 56.892981, 9.854063)
+TOWN_DETAIL_LAT_LON = (56.894049, 9.851881, 56.892981, 9.854063)
 
 
 def read_local(path: Path, layer: str, roi: gpd.GeoSeries) -> gpd.GeoDataFrame:
@@ -86,7 +86,7 @@ def plot_volume_comparison(
     surface_path: Path, terrain_path: Path, output_dir: Path, *,
     terrain_buildings_path: Path = ROOT / "data" / "elevation" / "terrain_buildings.tif",
     thresholds: Sequence[float] = THRESHOLDS_M3,
-    bounds: tuple[float, float, float, float] = BOUNDS,
+    bounds: tuple[float, float, float, float] = TOWN_DETAIL_LAT_LON,
 ) -> None:
     if len(thresholds) == 0:
         raise ValueError("At least one threshold is required.")
@@ -277,7 +277,7 @@ def main() -> None:
         default=ROOT / "data" / "elevation" / "terrain_buildings.tif",
     )
     parser.add_argument(
-        "--bounds", nargs=4, type=float, default=BOUNDS,
+        "--bounds", nargs=4, type=float, default=TOWN_DETAIL_LAT_LON,
         metavar=("LAT1", "LON1", "LAT2", "LON2"),
     )
     parser.add_argument("--output-dir", type=Path, default=ROOT / "tmp" / "volume_depressions")

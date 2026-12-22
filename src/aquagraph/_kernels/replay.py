@@ -99,12 +99,13 @@ def pond_levels(
 
 @kernel
 def observation_depths(
-    observed_leaves, point_slots, ground_m, parent, capacity, minimum, curve_offsets,
+    observed_leaves, point_slots, point_indices, ground_m, parent, capacity, minimum, curve_offsets,
     curve_volume, curve_level, incremental, active, levels, depths,
 ):
-    """Depth at each observation point in input order; returns a status.
+    """Depth at each floodable point in its original output position; returns a status.
 
-    levels receives the pond level of each observed leaf; point_slots indexes observed_leaves, -1 for leaf 0 (dry).
+    levels receives each observed leaf's pond level; point_slots indexes observed_leaves.
+    Output entries for permanently dry points remain zero.
     """
     status = pond_levels(
         observed_leaves, parent, capacity, minimum, curve_offsets, curve_volume, curve_level, incremental, active,
@@ -113,8 +114,7 @@ def observation_depths(
     if status != REPLAY_OK:
         return status
     for point in range(point_slots.size):
-        slot = point_slots[point]
-        depths[point] = max(levels[slot] - ground_m[point], 0.0) if slot >= 0 else 0.0
+        depths[point_indices[point]] = max(levels[point_slots[point]] - ground_m[point], 0.0)
     return REPLAY_OK
 
 

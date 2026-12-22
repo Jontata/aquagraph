@@ -119,6 +119,14 @@ class CapacityGraph:
         start, stop = self.curve_offsets[node_id - 1:node_id + 1]
         return LevelVolumeCurve(self.curve_volume_m3[start:stop], self.curve_level_m[start:stop])
 
+    def maximum_leaf_levels_m(self) -> NDArray[np.float64]:
+        """Maximum pond levels after all ancestor merges; entry 0 is NaN."""
+        return _top_spill_levels(
+            [node.parent_id for node in self.nodes],
+            [node.spill_level_m for node in self.nodes],
+            self.leaf_count,
+        )
+
 
 def _boundary_connections(
     elevation: NDArray[np.float32] | NDArray[np.float64],

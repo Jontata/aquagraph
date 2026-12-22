@@ -46,13 +46,14 @@ class LayoutEvaluator:
         self.packed = PackedGraph.of(graph, sites.elements if sites is not None else None)
         self.state = ReplayState.dry(self.packed)
         if observations is None:
-            observations = Observations(np.empty(0, np.intp), np.empty(0))
-        observed, slots = np.unique(observations.leaf_ids, return_inverse=True)
-        self._observed_leaves = observed[observed > 0].astype(np.int64)
-        self._point_slots = slots.astype(np.int64) - (observed[0] == 0 if observed.size else 0)
-        self._ground_m = np.asarray(observations.ground_m, dtype=np.float64)
+            observations = Observations(np.empty(0, np.intp), np.empty(0), np.empty(0, np.intp))
+        self._point_indices = observations.floodable_indices.astype(np.int64)
+        observed, slots = np.unique(observations.leaf_ids[self._point_indices], return_inverse=True)
+        self._observed_leaves = observed.astype(np.int64)
+        self._point_slots = slots.astype(np.int64)
+        self._ground_m = np.asarray(observations.ground_m[self._point_indices], dtype=np.float64)
         self._levels = np.empty(self._observed_leaves.size)
-        self._depths = np.empty(observations.leaf_ids.size)
+        self._depths = np.zeros(observations.leaf_ids.size)
         self._runoff: dict[tuple[float, bool], tuple[SiteRunoff, float]] = {}
 
     def _event_runoff(self, rainfall_mm: float, by_site: bool) -> tuple[SiteRunoff, float]:
@@ -99,7 +100,7 @@ class LayoutEvaluator:
             raise RuntimeError("Water-volume accounting failed to conserve mass.")
         packed = self.packed
         check_status(kernels.observation_depths(
-            self._observed_leaves, self._point_slots, self._ground_m, packed.parent,
+            self._observed_leaves, self._point_slots, self._point_indices, self._ground_m, packed.parent,
             packed.capacity_m3, packed.minimum_volume_m3, packed.curve_offsets, packed.curve_volume_m3,
             packed.curve_level_m, self.state.incremental_m3, self.state.active, self._levels, self._depths,
         ))

@@ -7,9 +7,12 @@ import pytest
 
 from shapely.geometry import Point
 
+from aquagraph._kernels import replay as kernels
 from test_capture import (
     CORRIDOR, STORM_MM, TRANSFORM, cells, corridor_engine, engine, frame, prepared, random_landscape,
 )
+
+DRY_RIDGE = [[5] * 9, [5, 0, 2, 1, 5, 0, 8, 0, 5], [5] * 9]
 
 
 def observed(data, sites=None, **kwargs):
@@ -79,6 +82,41 @@ def test_float16_depths_and_no_observations():
     np.testing.assert_array_equal(half.depths_m, observed(data).evaluate(2000).depths_m.astype(np.float16))
     bare = engine(data).evaluate(2000)
     assert bare.depths_m.shape == (0,) and bare.ponded_m3 > 0
+
+
+@pytest.mark.parametrize("depth_dtype", [np.float16, np.float32])
+def test_permanently_dry_points_are_not_evaluated(depth_dtype):
+    data = prepared(DRY_RIDGE)
+    columns = [6, 2, 0, 4, 1, 2, 8, 5]
+    points = frame([Point(TRANSFORM * (column + 0.5, 1.5)) for column in columns])
+    model = engine(data, observations=points, retain_raster=False, depth_dtype=depth_dtype)
+    raster = engine(data, depth_dtype=depth_dtype)
+    floodable_indices = [1, 4, 5, 7]
+    leaves = np.unique(model.observations.leaf_ids[floodable_indices])
+    for rainfall in (0, 52, 2000, 1_000_000, 0):
+        expected = raster.simulate(rainfall)[1, columns]
+        np.testing.assert_array_equal(model.simulate(rainfall), expected)
+        with patch("aquagraph.evaluation.kernels.observation_depths", wraps=kernels.observation_depths) as query:
+            result = model.evaluate(rainfall)
+        np.testing.assert_array_equal(result.depths_m, expected)
+        np.testing.assert_array_equal(query.call_args.args[0], leaves)
+        assert query.call_args.args[1].size == len(floodable_indices)
+        assert result.depths_m.dtype == depth_dtype
+    assert raster.simulate(1_000_000)[1, 2] > 0  # This point floods only after its depression merges.
+
+
+@pytest.mark.parametrize("columns", [[], [0, 4, 6, 8]])
+def test_no_floodable_points_require_no_observed_pond_levels(columns):
+    data = prepared(DRY_RIDGE)
+    points = frame([Point(TRANSFORM * (column + 0.5, 1.5)) for column in columns])
+    model = engine(data, observations=points, retain_raster=False)
+    with patch("aquagraph.observations.leaf_water_levels", side_effect=AssertionError("No floodable points")):
+        np.testing.assert_array_equal(model.simulate(1_000_000), np.zeros(len(columns)))
+    with patch("aquagraph.evaluation.kernels.observation_depths", wraps=kernels.observation_depths) as query:
+        result = model.evaluate(1_000_000)
+    assert query.call_args.args[0].size == query.call_args.args[1].size == 0
+    np.testing.assert_array_equal(result.depths_m, np.zeros(len(columns)))
+    assert result.ponded_m3 > 0
 
 
 def test_capacities_need_sites_and_are_validated():

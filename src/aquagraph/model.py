@@ -22,7 +22,7 @@ from .preparation.surfaces import soil_classes
 if TYPE_CHECKING:
     import geopandas as gpd
 
-SAVE_FORMAT = 3  # Bump when a saved class (CapacityGraph, CaptureSites, Observations, runoff model) changes.
+SAVE_FORMAT = 4  # Bump when a saved class (CapacityGraph, CaptureSites, Observations, runoff model) changes.
 EVENT_STATE = ("_evaluator", "last_simulation", "last_captured_volume_m3", "last_generated_volume_m3")
 
 

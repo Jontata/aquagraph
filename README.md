@@ -42,7 +42,13 @@ recorded as outflow.
 
 Optional observations are registered during initialization as individual `Point`
 geometries. Each point observes its raster cell and retains only its catchment ID
-and ground elevation. At runtime, depths follow input row order and use the pond
+and ground elevation, plus a precomputed mapping of points that can flood.
+Points draining outside, or at or above their catchment's maximum reachable pond
+level after all ancestor merges, are permanently dry under this model.
+Their depth calculations are skipped; the compiled evaluator iterates only over
+potentially wet points and resolves pond levels only for their catchments.
+The full graph still routes water, including runoff from unobserved areas.
+At runtime, depths follow input row order, retain zeros for excluded points, and use the pond
 levels, including merged ponds. Duplicate points retain separate output entries.
 Polygon and `MultiPoint` observations are rejected: sampling regions, filtering
 roofs and aggregating point depths belong to the caller. Aquagraph does not attach
@@ -144,7 +150,9 @@ event or the replay buffers, so each worker of a training run loads the engine
 instead of preparing it. Engines with rasters are not saved. The file is a
 pickle: load only files you wrote. `load` refuses a file written with another
 `aquagraph.model.SAVE_FORMAT`; save again after changing the model code.
-Engines saved before point-only observations must be prepared and saved again.
+Engines saved before point-only observations or permanently dry-point pruning
+must be prepared and saved again. When a caller caches engines by run ID, use a
+new ID to rebuild with the current save format.
 
 `depth_dtype` is the dtype of every depth the engine stores or returns
 (`depression_map.depth_at_spill_m`, rasters, observation vectors): `np.float32`

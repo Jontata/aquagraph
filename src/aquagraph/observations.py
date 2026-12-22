@@ -1,4 +1,4 @@
-"""Compile point queries once, retaining each point's leaf and ground elevation."""
+"""Compile point queries once, excluding permanently dry points from depth calculations."""
 
 from dataclasses import dataclass
 
@@ -26,6 +26,7 @@ def geometries_in_grid(features, crs):
 class Observations:
     leaf_ids: np.ndarray
     ground_m: np.ndarray
+    floodable_indices: np.ndarray
 
     @classmethod
     def compile(cls, features, prepared):
@@ -47,13 +48,19 @@ class Observations:
         invalid = ~valid[rr, cc]
         if invalid.any():
             raise ValueError(f"Observation {np.flatnonzero(invalid)[0]} intersects NoData/outside the valid domain.")
-        return cls(labels[rr, cc].astype(np.intp), elevations[rr, cc].astype(float))
+        leaf_ids = labels[rr, cc].astype(np.intp)
+        ground_m = elevations[rr, cc].astype(float)
+        floodable = ground_m < graph.maximum_leaf_levels_m()[leaf_ids]
+        return cls(leaf_ids, ground_m, np.flatnonzero(floodable))
 
     def depths(self, state, *, depth_dtype=np.float32):
         """Depth at each point in input row order, rounded once to depth_dtype."""
         depth_dtype = as_depth_dtype(depth_dtype)
-        levels = leaf_water_levels(state)
-        values = np.maximum(levels[self.leaf_ids] - self.ground_m, 0)
-        values[self.leaf_ids == 0] = 0
-        with np.errstate(over="raise"):
-            return values.astype(depth_dtype)
+        values = np.zeros(self.leaf_ids.size, dtype=depth_dtype)
+        indices = self.floodable_indices
+        if indices.size:
+            levels = leaf_water_levels(state)
+            depths = np.maximum(levels[self.leaf_ids[indices]] - self.ground_m[indices], 0)
+            with np.errstate(over="raise"):
+                values[indices] = depths.astype(depth_dtype)
+        return values

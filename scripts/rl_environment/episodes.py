@@ -33,4 +33,6 @@ def run_episodes(environment, episodes, steps, seed, timings):
             "impassable_road_km": round(years.impassable_m.sum() / 1000, 1),
             "captured_m3": round(years.captured_m3.sum()),
             "construction_mdkk": round(years.construction_dkk.sum() / 1e6, 2),
+            "flooded_buildings": round(years.flooded_buildings.sum()),
+            "building_damage_mdkk": round(years.building_damage_dkk.sum() / 1e6, 2),
         }

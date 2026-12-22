@@ -69,15 +69,25 @@ One storm falls each year. Its return period, between 1 and 100 years, is drawn 
 (Klimaatlas, RCP4.5), rounded to 4 mm and kept between 4 and 160 mm.
 
 Water depth is read at points every 10 m along the road centrelines, and a road's depth is the maximum over its
-points. The agent observes the sum of road depths in each district. The reward is minus the cost of disruption
-(1 000 DKK per metre of road deeper than 0.3 m, where cars stop), construction and maintenance, in million DKK.
+points. The agent observes the sum of road depths in each district.
+
+Buildings in the focus square are also observed, following maat_rl_rebild's 5% rule. Each building's footprint is
+buffered by 0.8 m and the footprint, and any intersecting neighbouring roofs, are then cut out of the band; the
+band's remaining ground cell centres are sampled, except NoData cells and cells lowered by a culvert cut. A building
+whose band leaves the DEM or keeps no samples is dropped. A building counts as flooded once at least 5 % of its samples
+reach 20 cm of depth, and its damage is then its footprint area times 1 257 DKK/m² (the OS2 residential rate),
+counted in full. The area stands in for BBR built area, which this repo does not yet fetch.
+
+The reward is minus the cost of disruption (1 000 DKK per metre of road deeper than 0.3 m, where cars stop),
+building damage, construction and maintenance, in million DKK.
 
 ## Output
 
-The script prints JSON lines: first the setup (roads, points, districts), then each episode's totals (reward, mean
-rainfall, impassable road-km, captured volume, construction cost), and last the wall time per section, with count,
-total, median and 95th percentile. With `--workers`, each episode line names its worker, and the last line also lists,
-per worker, its memory after loading the engine and at the end and its own section times.
+The script prints JSON lines: first the setup (roads, points, districts, buildings, building samples and buildings
+dropped), then each episode's totals (reward, mean rainfall, impassable road-km, captured volume, construction cost,
+flooded buildings, building damage), and last the wall time per section, with count, total, median and 95th
+percentile. With `--workers`, each episode line names its worker, and the last line also lists, per worker, its
+memory after loading the engine and at the end and its own section times.
 
 | Section          | What it times                                                     |
 | ---------------- | ----------------------------------------------------------------- |
@@ -117,7 +127,7 @@ peaks at 24.0 GB.
 | `districts.py`     | Change the action units                                     |
 | `interventions.py` | Change intervention types and their parameters              |
 | `storms.py`        | Change the storm draw                                       |
-| `landscape.py`     | Change the sites, the observation points or the focus area  |
+| `landscape.py`     | Change the sites, the observation points, building sampling or the focus area |
 | `timing.py`        | Time a new section (`with timings("name"):`)                |
 
 `flood_model.py` states what the environment needs from Aquagraph. Each road surface is registered once as a
@@ -134,6 +144,8 @@ and the captured volume.
 - When two neighbouring ponds both fill and merge, the one with the lower catchment ID spills into the other first,
   so the planters on that path, not on the reverse one, see the water. The model has no time to say which fills
   first.
-- The reward is a placeholder. Every road counts the same, and there is no traffic model or damage curve.
+- The road term of the reward is a placeholder: every road counts the same, and there is no traffic model or damage
+  curve. Building damage uses a footprint-area proxy for BBR built area and a fixed OS2 residential rate, regardless
+  of the building's actual use category.
 - There is one road network with every type allowed on every road, one permeable-pavement variant and a fixed
   climate scenario.

@@ -17,11 +17,17 @@ import sys
 from contextlib import nullcontext
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
+
 from districts import district_of_roads
 from environment import InterventionEnvironment
 from episodes import run_episodes
 from flood_model import engine_manifest, load_engine, prepare_engine, road_catchments, save_engine
-from landscape import TOWN_CENTRE, deck_cuts_m, focus_roads, load_inputs, observation_points
+from landscape import (
+    TOWN_CENTRE, deck_cuts_m, focus_buildings, focus_roads, load_inputs, observation_points,
+    sample_building_bands,
+)
 from timing import Timings
 
 
@@ -60,16 +66,23 @@ def main():
         roads = focus_roads(centrelines, grid, args.focus_km, args.focus_centre)
         points, point_roads = observation_points(roads)
         deck_cuts = deck_cuts_m(points, args.dem)
+        buildings = focus_buildings(inputs.buildings, args.focus_km, args.focus_centre)
+        building_points, building_index = sample_building_bands(buildings, args.dem, inputs.buildings)
+        kept = np.unique(building_index)
+        buildings_dropped = len(buildings) - len(kept)
+        buildings = buildings.iloc[kept].reset_index(drop=True)
+        building_index = np.searchsorted(kept, building_index)
+        observations = pd.concat([points, building_points], ignore_index=True)
     manifest = None
     if args.engine is not None or args.save_engine is not None:
         with timings("manifest"):
-            manifest = engine_manifest(inputs, roads, points)
+            manifest = engine_manifest(inputs, roads, observations)
     if args.engine is not None:
         with timings("load_engine"):
             engine = load_engine(args.engine, manifest)
     else:
         with timings("prepare_engine"):
-            engine = prepare_engine(inputs, roads, points)
+            engine = prepare_engine(inputs, roads, observations)
         if args.save_engine is not None:
             with timings("save_engine"):
                 save_engine(engine, args.save_engine, manifest)
@@ -80,9 +93,11 @@ def main():
     print(json.dumps({
         "dem": args.dem.name, "roads": len(roads), "points": len(points), "districts": district_count,
         "roads_in_districts": int((road_districts >= 0).sum()),
+        "buildings": len(buildings), "building_samples": len(building_points),
+        "buildings_dropped": buildings_dropped,
     }), flush=True)
 
-    environment_args = (roads, point_roads, deck_cuts, road_districts, district_count)
+    environment_args = (roads, point_roads, deck_cuts, road_districts, district_count, buildings, building_index)
     if args.workers:
         from workers import run_workers  # psutil is only needed here
 

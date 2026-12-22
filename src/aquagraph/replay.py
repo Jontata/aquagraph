@@ -13,13 +13,19 @@ _ERRORS = {
     kernels.NO_ACTIVE_DEPRESSION: "Leaf has no active depression.",
     kernels.SPILL_INTO_ITSELF: "A pond's spill must lead to another active depression.",
     kernels.VOLUME_OFF_CURVE: "Volume is outside this depression's level-volume curve.",
+    kernels.DEPTH_OVERFLOW: "A finite depth overflows depth_dtype.",
 }
 
 
 def check_status(status: int) -> None:
-    """Raise as WaterSimulation does: ValueError off a level-volume curve, RuntimeError for a broken graph."""
+    """Raise as WaterSimulation does: ValueError off a level-volume curve, RuntimeError for a broken graph.
+
+    FloatingPointError when a depth overflows depth_dtype.
+    """
     if status == kernels.VOLUME_OFF_CURVE:
         raise ValueError(_ERRORS[status])
+    if status == kernels.DEPTH_OVERFLOW:
+        raise FloatingPointError(_ERRORS[status])
     if status != kernels.REPLAY_OK:
         raise RuntimeError(_ERRORS[status])
 

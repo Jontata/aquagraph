@@ -49,7 +49,7 @@ class Observations:
         if invalid.any():
             raise ValueError(f"Observation {np.flatnonzero(invalid)[0]} intersects NoData/outside the valid domain.")
         leaf_ids = labels[rr, cc].astype(np.intp)
-        ground_m = elevations[rr, cc].astype(float)
+        ground_m = elevations[rr, cc]
         floodable = ground_m < graph.maximum_leaf_levels_m()[leaf_ids]
         return cls(leaf_ids, ground_m, np.flatnonzero(floodable))
 

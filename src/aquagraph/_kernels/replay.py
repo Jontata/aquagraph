@@ -14,6 +14,7 @@ REPLAY_OK = 0
 NO_ACTIVE_DEPRESSION = 1
 SPILL_INTO_ITSELF = 2
 VOLUME_OFF_CURVE = 3
+DEPTH_OVERFLOW = 4
 
 
 @kernel
@@ -102,7 +103,7 @@ def observation_depths(
     observed_leaves, point_slots, point_indices, ground_m, parent, capacity, minimum, curve_offsets,
     curve_volume, curve_level, incremental, active, levels, depths,
 ):
-    """Depth at each floodable point in its original output position; returns a status.
+    """Float64 depth at each floodable point, rounded once into its original output position; returns a status.
 
     levels receives each observed leaf's pond level; point_slots indexes observed_leaves.
     Output entries for permanently dry points remain zero.
@@ -114,7 +115,10 @@ def observation_depths(
     if status != REPLAY_OK:
         return status
     for point in range(point_slots.size):
-        depths[point_indices[point]] = max(levels[point_slots[point]] - ground_m[point], 0.0)
+        depth = max(levels[point_slots[point]] - np.float64(ground_m[point]), 0.0)
+        depths[point_indices[point]] = depth
+        if np.isinf(depths[point_indices[point]]):
+            return DEPTH_OVERFLOW
     return REPLAY_OK
 
 

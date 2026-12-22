@@ -47,13 +47,13 @@ class LayoutEvaluator:
         self.state = ReplayState.dry(self.packed)
         if observations is None:
             observations = Observations(np.empty(0, np.intp), np.empty(0), np.empty(0, np.intp))
-        self._point_indices = observations.floodable_indices.astype(np.int64)
+        self._point_count = observations.leaf_ids.size
+        self._point_indices = observations.floodable_indices
         observed, slots = np.unique(observations.leaf_ids[self._point_indices], return_inverse=True)
         self._observed_leaves = observed.astype(np.int64)
-        self._point_slots = slots.astype(np.int64)
-        self._ground_m = np.asarray(observations.ground_m[self._point_indices], dtype=np.float64)
+        self._point_slots = slots.astype(np.int32)
+        self._ground_m = observations.ground_m[self._point_indices]
         self._levels = np.empty(self._observed_leaves.size)
-        self._depths = np.zeros(observations.leaf_ids.size)
         self._runoff: dict[tuple[float, bool], tuple[SiteRunoff, float]] = {}
 
     def _event_runoff(self, rainfall_mm: float, by_site: bool) -> tuple[SiteRunoff, float]:
@@ -99,11 +99,13 @@ class LayoutEvaluator:
         if not math.isclose(captured + ponded + outflow, generated, rel_tol=1e-9, abs_tol=1e-9):
             raise RuntimeError("Water-volume accounting failed to conserve mass.")
         packed = self.packed
+        kernel_dtype = np.float64 if self.depth_dtype == np.float16 else np.float32  # Numba has no float16
+        depths = np.zeros(self._point_count, kernel_dtype)  # permanently dry points stay zero
         check_status(kernels.observation_depths(
             self._observed_leaves, self._point_slots, self._point_indices, self._ground_m, packed.parent,
             packed.capacity_m3, packed.minimum_volume_m3, packed.curve_offsets, packed.curve_volume_m3,
-            packed.curve_level_m, self.state.incremental_m3, self.state.active, self._levels, self._depths,
+            packed.curve_level_m, self.state.incremental_m3, self.state.active, self._levels, depths,
         ))
         with np.errstate(over="raise"):
-            depths = self._depths.astype(self.depth_dtype)
+            depths = depths.astype(self.depth_dtype, copy=False)
         return Evaluation(depths, generated, float(captured), ponded, float(outflow))

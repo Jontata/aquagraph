@@ -1,5 +1,6 @@
 """Aquagraph.evaluate, the compiled path for repeated layouts, against simulate's reference path."""
 
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
@@ -82,6 +83,16 @@ def test_float16_depths_and_no_observations():
     np.testing.assert_array_equal(half.depths_m, observed(data).evaluate(2000).depths_m.astype(np.float16))
     bare = engine(data).evaluate(2000)
     assert bare.depths_m.shape == (0,) and bare.ponded_m3 > 0
+
+
+@pytest.mark.parametrize("depth_dtype", [np.float32, np.float16])
+def test_a_depth_overflowing_depth_dtype_raises(depth_dtype):
+    model = observed(prepared(CORRIDOR), depth_dtype=depth_dtype)
+    ground_far_below_ponds = np.full(model.observations.ground_m.size, -1e39)
+    model.observations = replace(model.observations, ground_m=ground_far_below_ponds)
+    for run_event in (model.simulate, model.evaluate):
+        with pytest.raises(FloatingPointError):
+            run_event(STORM_MM)
 
 
 @pytest.mark.parametrize("depth_dtype", [np.float16, np.float32])

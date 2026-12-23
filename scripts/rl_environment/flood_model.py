@@ -21,14 +21,18 @@ import shapely
 from aquagraph import Aquagraph
 from interventions import INTERVENTIONS
 
+RUNOFF_FUNCTIONS = Path(__file__).with_name("daily_rain_runoff.yaml")  # storms.py draws daily rain
+
 
 def prepare_engine(inputs, roads, points):
     sites = roads[["surface_area", "geometry"]]
-    return Aquagraph(inputs, observations=points, capture_sites=sites, retain_raster=False)
+    return Aquagraph(
+        inputs, runoff_functions=RUNOFF_FUNCTIONS, observations=points, capture_sites=sites, retain_raster=False,
+    )
 
 
 def engine_manifest(inputs, roads, points):
-    """The DEM file's name, size and time, and an ordered digest of every input layer, site and point."""
+    """The DEM file's name, size and time, and an ordered digest of the runoff settings and every layer, site and point."""
     terrain = inputs.terrain.stat()
     layers = {field.name: getattr(inputs, field.name) for field in dataclasses.fields(inputs)}
     frames = {
@@ -37,6 +41,7 @@ def engine_manifest(inputs, roads, points):
     }
     return {
         "dem": {"name": inputs.terrain.name, "bytes": terrain.st_size, "mtime_ns": terrain.st_mtime_ns},
+        "runoff": hashlib.sha256(RUNOFF_FUNCTIONS.read_text().encode()).hexdigest(),
         **{name: _digest(frame) for name, frame in frames.items()},
     }
 

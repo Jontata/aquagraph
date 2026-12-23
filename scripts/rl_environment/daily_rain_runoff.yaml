@@ -1,0 +1,28 @@
+# Aquagraph runoff settings for callers whose rainfall is a DAILY depth, such as Klimaatlas yearly maxima.
+# Sewers are sized for short intense rain. Runoff from sewered surfaces therefore starts at 45 mm a day, which gives
+# about the same runoff per return period as 4-hour design rain minus a 5-year sewer (about 30 mm).
+# An effective conversion, not physical curve numbers: not calibrated, and not valid for a single storm.
+# Everything except initial_abstraction_ratio_by_class equals Aquagraph's defaults.yaml.
+runoff:
+  method: scs_curve_number
+  rainfall_depth_unit: mm
+  runoff_depth_unit: mm
+  antecedent_moisture_condition: II
+  initial_abstraction_ratio: 0.2
+  initial_abstraction_ratio_by_class:
+    sewered_house: 1.0
+    sewered_street: 1.0
+    sewered_paved: 1.0
+  curve_numbers:
+    house: 98
+    street: 98
+    paved: 98
+    sewered_house: 85
+    sewered_street: 85
+    sewered_paved: 85
+    soil_by_class:
+      A: 49
+      B: 69
+      C: 79
+      D: 84
+    unknown: 100

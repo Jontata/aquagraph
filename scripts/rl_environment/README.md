@@ -35,9 +35,9 @@ uv run --no-project --with-editable . --with pyogrio --with psutil python script
 Profiling slows every call several-fold, so compare timings from runs without `--profile`.
 
 As in a training setup, the engine is built once and only loaded afterwards. `--save-engine` writes it with a
-manifest, `ENGINE.pkl.json`: the DEM file's name, size and modification time, and a digest of every input layer, site
-and point. It never overwrites a file, so build a new one after new data or a model change (curve numbers are saved
-with the engine). `--engine` refuses a file whose manifest differs from this run's. `--workers N` loads the engine in
+manifest, `ENGINE.pkl.json`: the DEM file's name, size and modification time, and a digest of the runoff settings and
+every input layer, site and point. It never overwrites a file, so build a new one after new data or a model change
+(curve numbers are saved with the engine). `--engine` refuses a file whose manifest differs from this run's. `--workers N` loads the engine in
 N `spawn`ed processes, like a vectorised trainer's workers; worker i seeds with `--seed` + 2i, so worker 0 repeats
 the in-process run. It needs `psutil`.
 
@@ -131,6 +131,7 @@ peaks at 24.0 GB.
 | `districts.py`     | Change the action units                                     |
 | `interventions.py` | Change intervention types and their parameters              |
 | `storms.py`        | Change the storm draw                                       |
+| `daily_rain_runoff.yaml` | Change the runoff curves, which suit the daily rain of `storms.py` |
 | `landscape.py`     | Change the sites, the observation points, building sampling or the focus area |
 | `timing.py`        | Time a new section (`with timings("name"):`)                |
 
@@ -141,6 +142,8 @@ and the captured volume.
 
 ## Limitations
 
+- Storms are daily depths, so sewered surfaces only produce runoff above 45 mm (`daily_rain_runoff.yaml`). This converts
+  daily rain to sewer overflow at the same return period. It is not calibrated and does not describe a single storm.
 - A road's capacity in each catchment it crosses is one lumped store where the most water crosses the road; a long
   road's planters capture as if they all sat at that point. Types with the same intake on one road add up.
 - Tanks take the water crossing their road, as the original environment assumed; tanks fed by connected roofs are

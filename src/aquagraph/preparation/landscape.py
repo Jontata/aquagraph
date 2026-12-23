@@ -9,12 +9,12 @@ import rasterio
 from rasterio import Affine
 from rasterio.crs import CRS
 from numpy.typing import NDArray
-from rasterio.features import geometry_mask, geometry_window
 from rasterio.windows import Window
 
 from ..inputs import LandscapeInputs
 from ..terrain import DepressionMap, FlowPaths, build_depression_map_and_flow_paths
-from .surfaces import add_surface_areas, create_surface_mapping, soil_classes
+from .domain import select_domain
+from .surfaces import NODATA, add_surface_areas, create_surface_mapping, soil_classes
 
 _TILE_SIZE = 512
 
@@ -48,10 +48,11 @@ def _read_elevation(dem: rasterio.io.DatasetReader, window: Window) -> NDArray[n
 def prepare_landscape(
     inputs: LandscapeInputs,
     *,
-    simulation_boundaries: str | Path | None = None,
+    simulation_boundaries: str | Path | gpd.GeoDataFrame | None = None,
     minimum_volume_m3: float = 1.0,
     depth_dtype: type[np.floating] = np.float32,
     keep_flow_paths: bool = False,
+    required_features: tuple[gpd.GeoDataFrame, ...] = (),
 ) -> PreparedLandscape:
     """Prepare terrain and surface areas once; return only results/metadata.
 
@@ -62,53 +63,26 @@ def prepare_landscape(
     """
     if not np.isfinite(minimum_volume_m3) or minimum_volume_m3 <= 0:
         raise ValueError("minimum_depression_volume_m3 must be finite and positive.")
-    domain_mask = None
     with rasterio.open(inputs.terrain) as terrain:
         crs = terrain.crs
         source_shape = terrain.shape
-        if simulation_boundaries is not None:
-            boundaries = gpd.read_file(simulation_boundaries)
-            if boundaries.crs is None:
-                raise ValueError("Simulation boundaries need a CRS.")
-            if (
-                boundaries.empty or boundaries.geometry.isna().any()
-                or boundaries.geometry.is_empty.any() or not boundaries.geometry.is_valid.all()
-                or not boundaries.geom_type.isin(["Polygon", "MultiPolygon"]).all()
-            ):
-                raise ValueError("Simulation boundaries must be valid, nonempty polygons.")
-            boundaries = boundaries.to_crs(crs)
-            window = geometry_window(terrain, boundaries.geometry)
-            transform = terrain.window_transform(window)
-            domain_mask = geometry_mask(
-                boundaries.geometry, out_shape=(int(window.height), int(window.width)),
-                transform=transform, invert=True,
-            )
-            if not domain_mask.any():
-                raise ValueError("Simulation boundaries contain no raster pixel centres.")
-        else:
-            window = Window(0, 0, terrain.width, terrain.height)
-            transform = terrain.transform
+        window = Window(0, 0, terrain.width, terrain.height)
+        transform = terrain.transform
         elevation = _read_elevation(terrain, window)
     pixel_area_m2 = abs(transform.a * transform.e - transform.b * transform.d)
-    open_boundary_mask = None
-    if domain_mask is not None:
-        elevation[~domain_mask] = np.nan
-        padded = np.pad(domain_mask, 1, constant_values=False)
-        interior = domain_mask.copy()
-        height, width = domain_mask.shape
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                interior &= padded[1 + dy:1 + dy + height, 1 + dx:1 + dx + width]
-        open_boundary_mask = domain_mask & ~interior
-        del padded, interior, domain_mask
     surface_mapping = create_surface_mapping(
         inputs.buildings, inputs.roads, soil=inputs.soil, sewered=inputs.sewered, paved=inputs.paved,
         transform=transform, valid_mask=np.isfinite(elevation),
     )
     depression_map, flow_paths = build_depression_map_and_flow_paths(
         elevation, minimum_volume_m3=minimum_volume_m3, pixel_area_m2=pixel_area_m2,
-        open_boundary_mask=open_boundary_mask, depth_dtype=depth_dtype, keep_flow_paths=keep_flow_paths,
+        depth_dtype=depth_dtype, keep_flow_paths=keep_flow_paths,
     )
-    del elevation, open_boundary_mask
+    del elevation
+    if simulation_boundaries is not None:
+        depression_map = select_domain(
+            depression_map, simulation_boundaries, transform, crs, required_features,
+        )
+        surface_mapping[~depression_map.valid_mask] = NODATA
     depression_map = add_surface_areas(depression_map, surface_mapping, soil_classes(inputs.soil))
     return PreparedLandscape(depression_map, transform, crs, source_shape, surface_mapping, flow_paths)

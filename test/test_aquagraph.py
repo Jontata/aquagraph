@@ -209,20 +209,25 @@ class AquagraphInitializationTests(unittest.TestCase):
         np.testing.assert_array_equal(engine.simulate(52), 0)
         self.assertEqual(engine.last_simulation.ponded_volume_m3, 0)
 
-    def test_boundaries_crop_and_update_transform(self):
+    def test_boundaries_select_catchments_without_cropping_terrain(self):
         boundaries = self.root / "boundaries.geojson"
         gpd.GeoDataFrame(
             geometry=[box(500001, 6299997.5, 500002.5, 6299999)], crs="EPSG:25832",
         ).to_crs("EPSG:4326").to_file(boundaries, driver="GeoJSON")
+        reference = self.engine(minimum_depression_volume_m3=0.1)
         engine = self.engine(simulation_boundaries=boundaries, minimum_depression_volume_m3=0.1)
-        # Reprojection can expand the outward-aligned window by one pixel.
-        self.assertLess(engine.depression_map.catchment_labels.size, 49)
-        self.assertNotEqual(engine.transform, self.transform)
+        self.assertEqual(engine.depression_map.catchment_labels.size, 49)
+        self.assertEqual(engine.transform, self.transform)
         self.assertEqual(engine.source_shape, (7, 7))
         self.assertEqual(len(engine.depression_map.catchments), 1)
-        self.assertEqual(engine.depression_map.catchments[0].depression_capacity_m3, 0.5)
+        self.assertEqual(
+            engine.depression_map.catchments[0].depression_capacity_m3,
+            reference.depression_map.catchments[0].depression_capacity_m3,
+        )
+        keep = engine.depression_map.valid_mask
+        np.testing.assert_array_equal(engine.simulate(52)[keep], reference.simulate(52)[keep])
 
-    def test_polygon_hole_is_open_outlet_not_nodata_barrier(self):
+    def test_polygon_hole_does_not_create_an_artificial_outlet(self):
         outer = box(500000, 6299996.5, 500003.5, 6300000)
         hole = box(500001, 6299998, 500001.5, 6299998.5)
         polygon = Polygon(outer.exterior.coords, [hole.exterior.coords])
@@ -231,11 +236,12 @@ class AquagraphInitializationTests(unittest.TestCase):
             boundaries, driver="GPKG",
         )
         engine = self.engine(simulation_boundaries=boundaries, minimum_depression_volume_m3=0.1)
-        self.assertFalse(engine.depression_map.valid_mask[3, 2])
-        self.assertEqual(engine.depression_map.catchments, ())
+        self.assertTrue(engine.depression_map.valid_mask[3, 2])
+        self.assertEqual(len(engine.depression_map.catchments), 1)
         depth = engine.simulate(52)
         np.testing.assert_array_equal(np.isnan(depth), ~engine.depression_map.valid_mask)
-        np.testing.assert_array_equal(depth[engine.depression_map.valid_mask], 0)
+        reference = self.engine(minimum_depression_volume_m3=0.1)
+        np.testing.assert_array_equal(depth, reference.simulate(52))
 
     def test_soil_class_without_curve_number_fails_before_preparation(self):
         soil = self.inputs.soil.assign(soil_class="coarse sand")

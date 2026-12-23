@@ -29,8 +29,9 @@ def build_inputs(
 ) -> LandscapeInputs:
     """Write the DEM for bounds (terrain CRS) to dem_path, then adapt every layer to them.
 
-    Use the study area's bounds (e.g. the simulation boundary's total_bounds): the roof merge
-    decides footprint-edge pixels per window. The DEM and the buildings layer come from one
+    Bounds must cover the AOI and relevant upstream terrain, not just its polygon bounds.
+    Graph selection happens later; the roof merge decides footprint-edge pixels per window.
+    The DEM and the buildings layer come from one
     GeoDanmark file in one call, so they always pair. dem_path must not exist yet.
     paved is the GeoPackage `python scripts/preprocess paved` writes from the orthophoto.
     """

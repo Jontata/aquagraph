@@ -47,7 +47,7 @@ Points draining outside, or at or above their catchment's maximum reachable pond
 level after all ancestor merges, are permanently dry under this model.
 Their depth calculations are skipped; the compiled evaluator iterates only over
 potentially wet points and resolves pond levels only for their catchments.
-The full graph still routes water, including runoff from unobserved areas.
+The retained graph still routes water, including runoff from unobserved contributing areas.
 At runtime, depths follow input row order, retain zeros for excluded points, and use the pond
 levels, including merged ponds. Duplicate points retain separate output entries.
 Polygon and `MultiPoint` observations are rejected: sampling regions, filtering
@@ -159,6 +159,23 @@ set `initial_abstraction_ratio_by_class` for per-class initial abstraction. The
 existing public parameter
 `minimum_depression_volume_m3` controls depression simplification.
 
+`simulation_boundaries` accepts a polygon file or a GeoDataFrame with a CRS.
+It selects the retained graph **after analyzing the whole supplied DEM**, not a
+terrain-loading window or an artificial open outlet. Selection keeps whole
+catchments touching the polygons, their complete merge trees, and all upstream
+trees that can spill into them, recursively. Unrelated catchments and downstream
+trees that cannot affect the selection are omitted. Holes do not cut hydraulic
+connections. Explicit observations, capture sites and pond-intervention endpoints
+also seed selection, so requested assets outside the polygons are not silently
+made dry. Interventions' registration order and capacity vectors are unchanged.
+
+The original DEM transform and raster extent are preserved; cells outside the
+retained area render as NaN. Event water-balance totals cover only retained
+catchments. This reduces repeated-event work and saved graph size, but does not
+avoid full-DEM terrain analysis or its peak memory. With no boundaries, the full
+graph is retained. The source DEM still limits which upstream contributors can
+be discovered; no water is invented beyond its edges.
+
 For graph-only operation, also pass `observations` as a georeferenced
 GeoDataFrame of `Point` geometries and `retain_raster=False`. The result is a one-dimensional depth
 vector in observation row order. For capture, pass `capture_sites` with
@@ -204,7 +221,7 @@ event or the replay buffers, so each worker of a training run loads the engine
 instead of preparing it. Engines with rasters are not saved. The file is a
 pickle: load only files you wrote. `load` refuses a file written with another
 `aquagraph.model.SAVE_FORMAT`; save again after changing the model code.
-Engines saved before pond-intervention support, point-only observations or permanently dry-point pruning
+Engines saved before hydrology-aware AOI selection, pond-intervention support, point-only observations or permanently dry-point pruning
 must be prepared and saved again. When a caller caches engines by run ID, use a
 new ID to rebuild with the current save format.
 
@@ -218,7 +235,7 @@ A raster `simulate` call needs one output array of memory plus an 8 MB buffer.
 
 Initialization reads and validates inputs; later storms do not reread them.
 Invalid or uncovered observations raise errors rather than silently becoming
-dry. Raster output uses metres, zero for valid dry cells and NaN for NoData.
+dry. Raster output uses metres, zero for valid dry cells and NaN for NoData or omitted cells.
 
 ## Scope and limitations
 
@@ -227,7 +244,7 @@ hydrodynamic model. It does not calculate velocities, travel times, ponds
 emptying or pipe hydraulics. Rainfall amount is supplied by the
 caller; event probabilities and return periods are outside the model.
 
-Choose a domain covering observations, intervention surfaces and relevant
-upstream catchments. Cropped boundary edges and holes are open outlets;
-source-raster NoData is a barrier. A smaller domain changes the modeled water
-balance, not just the plotting extent.
+Supply a DEM covering relevant upstream catchments and connected ponds.
+Its outer edges are open outlets and source-raster NoData is a barrier.
+Physically cropping the source DEM changes the modeled hydrology;
+`simulation_boundaries` instead selects dependencies from that full terrain.

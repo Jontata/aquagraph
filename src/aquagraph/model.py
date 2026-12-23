@@ -23,7 +23,7 @@ from .preparation.surfaces import soil_classes
 if TYPE_CHECKING:
     import geopandas as gpd
 
-SAVE_FORMAT = 5  # Bump when saved classes or engine registrations change.
+SAVE_FORMAT = 6  # Bump when saved classes or engine registrations change.
 EVENT_STATE = (
     "_evaluator", "last_simulation", "last_captured_volume_m3",
     "last_generated_volume_m3", "last_stored_volume_m3",
@@ -37,7 +37,7 @@ class Aquagraph:
         self,
         inputs: LandscapeInputs,
         *,
-        simulation_boundaries: str | Path | None = None,
+        simulation_boundaries: "str | Path | gpd.GeoDataFrame | None" = None,
         runoff_functions: str | Path | None = None,
         minimum_depression_volume_m3: float = 1.0,
         observations: "gpd.GeoDataFrame | None" = None,
@@ -55,6 +55,8 @@ class Aquagraph:
         elements can sit; simulate and evaluate take their capacities in row order.
         storage_sites are Points; transfer_sites are two-vertex source/destination
         LineStrings. Both take event-volume capacities in input row order.
+        simulation_boundaries selects catchments after full-DEM analysis, retaining
+        upstream spill/merge dependencies and all explicitly registered features.
         """
         self.depth_dtype = as_depth_dtype(depth_dtype)
         self.runoff_functions = Path(runoff_functions) if runoff_functions is not None else None
@@ -70,6 +72,10 @@ class Aquagraph:
             minimum_volume_m3=minimum_depression_volume_m3,
             depth_dtype=self.depth_dtype,
             keep_flow_paths=capture_sites is not None,
+            required_features=tuple(
+                features for features in (observations, capture_sites, storage_sites, transfer_sites)
+                if features is not None
+            ),
         )
         self.depression_map = prepared.depression_map
         self.transform = prepared.transform

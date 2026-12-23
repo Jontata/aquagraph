@@ -16,14 +16,18 @@ from .rendering import render_depths
 from .routing import WaterAdditionResult, WaterSimulation
 from .observations import Observations
 from .capture import CaptureSites
+from .interventions import PondInterventions
 from .evaluation import Evaluation, LayoutEvaluator
 from .preparation.surfaces import soil_classes
 
 if TYPE_CHECKING:
     import geopandas as gpd
 
-SAVE_FORMAT = 4  # Bump when a saved class (CapacityGraph, CaptureSites, Observations, runoff model) changes.
-EVENT_STATE = ("_evaluator", "last_simulation", "last_captured_volume_m3", "last_generated_volume_m3")
+SAVE_FORMAT = 5  # Bump when saved classes or engine registrations change.
+EVENT_STATE = (
+    "_evaluator", "last_simulation", "last_captured_volume_m3",
+    "last_generated_volume_m3", "last_stored_volume_m3",
+)
 
 
 class Aquagraph:
@@ -38,6 +42,8 @@ class Aquagraph:
         minimum_depression_volume_m3: float = 1.0,
         observations: "gpd.GeoDataFrame | None" = None,
         capture_sites: "gpd.GeoDataFrame | None" = None,
+        storage_sites: "gpd.GeoDataFrame | None" = None,
+        transfer_sites: "gpd.GeoDataFrame | None" = None,
         retain_raster: bool = True,
         depth_dtype: type[np.floating] = np.float32,
     ) -> None:
@@ -47,6 +53,8 @@ class Aquagraph:
         observations are Point geometries; outputs follow their input row order.
         capture_sites are polygons (optional nominal surface_area in m2) where capture
         elements can sit; simulate and evaluate take their capacities in row order.
+        storage_sites are Points; transfer_sites are two-vertex source/destination
+        LineStrings. Both take event-volume capacities in input row order.
         """
         self.depth_dtype = as_depth_dtype(depth_dtype)
         self.runoff_functions = Path(runoff_functions) if runoff_functions is not None else None
@@ -73,6 +81,7 @@ class Aquagraph:
             CaptureSites.compile(capture_sites, prepared, soil_classes(inputs.soil))
             if capture_sites is not None else None
         )
+        self.pond_interventions = PondInterventions.compile(storage_sites, transfer_sites, prepared)
         if not retain_raster and self.observations is None:
             raise ValueError("Graph-only mode requires registered observations (which may be empty).")
         self.capacity_graph = self.depression_map.capacity_graph
@@ -104,9 +113,11 @@ class Aquagraph:
         self.last_simulation: WaterAdditionResult | None = None
         self.last_captured_volume_m3 = 0.0
         self.last_generated_volume_m3 = 0.0
+        self.last_stored_volume_m3 = 0.0
 
     def simulate(
         self, rainfall_mm: float, *, flow_through_m3=None, footprint_m3=None,
+        storage_m3=None, transfer_m3=None,
     ) -> NDArray[np.float32] | NDArray[np.float16]:
         """Approximate one event's peak flood state; return depths in metres.
 
@@ -116,6 +127,8 @@ class Aquagraph:
         No pond emptying or time stepping is modeled. flow_through_m3 and
         footprint_m3 are capture capacities per site (capture.CaptureSites);
         either routes the event through the capture elements.
+        storage_m3 and transfer_m3 are per-site event budgets for registered pond
+        interventions; transfers precede hidden storage and surface filling.
         last_simulation records the latest successful event's
         ponded volumes and spill/outflow transfers, without caching depths.
         """
@@ -124,7 +137,10 @@ class Aquagraph:
             volumes = self._runoff_model.leaf_volumes_m3(graph, rainfall_mm)
             generated = math.fsum(volumes.values())
             captured = 0.0
-            result = WaterSimulation(graph).add_water(volumes)
+            result = WaterSimulation(
+                graph, pond_interventions=self.pond_interventions,
+                storage_m3=storage_m3, transfer_m3=transfer_m3,
+            ).add_water(volumes)
         else:
             sites = self._sites()
             flow_through = sites.site_vector(flow_through_m3, "flow_through_m3")
@@ -133,6 +149,8 @@ class Aquagraph:
             generated = runoff.generated_m3
             simulation = WaterSimulation(
                 graph, sites.elements, flow_through[sites.element_sites] * sites.capacity_weights,
+                pond_interventions=self.pond_interventions,
+                storage_m3=storage_m3, transfer_m3=transfer_m3,
             )
             result = simulation.add_water(
                 {leaf: float(direct[leaf]) for leaf in range(1, graph.leaf_count + 1)}, entering,
@@ -145,24 +163,33 @@ class Aquagraph:
         self.last_simulation = result
         self.last_captured_volume_m3 = captured
         self.last_generated_volume_m3 = generated
+        self.last_stored_volume_m3 = result.stored_volume_m3
         return depths
 
-    def evaluate(self, rainfall_mm: float, *, flow_through_m3=None, footprint_m3=None) -> Evaluation:
+    def evaluate(
+        self, rainfall_mm: float, *, flow_through_m3=None, footprint_m3=None,
+        storage_m3=None, transfer_m3=None,
+    ) -> Evaluation:
         """simulate's event on the compiled replay, for evaluating many layouts (e.g. RL steps).
 
         Returns water depth per observation point (empty without observations) and the generated,
-        captured, ponded and outflow volumes; renders no raster and records no last_simulation.
+        captured, hidden-storage, ponded and outflow volumes; renders no raster
+        and records no last_simulation.
         Ponds match simulate's float for float when both get capacities or neither does (with
         capacities, runoff is summed per site and class, which differs in the last bits). Runoff
         is cached per rainfall depth, and the replay reuses its buffers: do not evaluate on one
         engine from two threads at once.
         """
-        return self._evaluator.evaluate(rainfall_mm, flow_through_m3, footprint_m3)
+        return self._evaluator.evaluate(
+            rainfall_mm, flow_through_m3, footprint_m3,
+            storage_m3=storage_m3, transfer_m3=transfer_m3,
+        )
 
     @cached_property
     def _evaluator(self) -> LayoutEvaluator:
         return LayoutEvaluator(
             self.capacity_graph, self._runoff_model, self.observations, self.capture_sites, self.depth_dtype,
+            self.pond_interventions,
         )
 
     def _sites(self) -> CaptureSites:

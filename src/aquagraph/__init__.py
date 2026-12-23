@@ -2,5 +2,6 @@
 
 from .inputs import LandscapeInputs
 from .model import Aquagraph
+from .interventions import InterventionConfigError
 
-__all__ = ["Aquagraph", "LandscapeInputs"]
+__all__ = ["Aquagraph", "LandscapeInputs", "InterventionConfigError"]

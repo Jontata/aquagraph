@@ -9,6 +9,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from .rendering import render_depths
 from .terrain.capacity import CapacityGraph
+from .interventions import PondInterventions
 
 
 @dataclass(frozen=True)
@@ -31,8 +32,9 @@ class NodeWaterState:
 class WaterAdditionResult:
     """Event/batch accounting; ponded_volume_m3 is the water in ponds.
 
-    captured_volume_m3 is what capture elements took in this batch:
-    added = captured + ponded change + outflow.
+    captured_volume_m3 is what capture elements took in this batch;
+    stored_volume_m3 is what hidden pond storage took:
+    added = captured + stored + ponded change + outflow.
     """
 
     capacity_graph: CapacityGraph
@@ -44,6 +46,8 @@ class WaterAdditionResult:
     cumulative_outflow_m3: float
     captured_volume_m3: float = 0.0
     cumulative_captured_volume_m3: float = 0.0
+    stored_volume_m3: float = 0.0
+    cumulative_stored_volume_m3: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -76,6 +80,8 @@ class WaterSimulation:
     def __init__(
         self, capacity_graph: CapacityGraph, capture: CaptureElements | None = None,
         element_capacities_m3: ArrayLike | None = None,
+        *, pond_interventions: PondInterventions | None = None,
+        storage_m3: ArrayLike | None = None, transfer_m3: ArrayLike | None = None,
     ) -> None:
         self.capacity_graph = capacity_graph
         self._incremental_volume = np.zeros(len(capacity_graph.nodes), dtype=np.float64)
@@ -88,6 +94,15 @@ class WaterSimulation:
         self._element_remaining = self._element_capacity.copy()
         self._captured_volume = 0.0
         self._batch_captured = 0.0
+        self.pond_interventions = (
+            pond_interventions if pond_interventions is not None
+            else PondInterventions.empty(capacity_graph.leaf_count)
+        )
+        self._storage_remaining, self._transfer_remaining = self.pond_interventions.capacities(
+            storage_m3, transfer_m3,
+        )
+        self._stored_volume = 0.0
+        self._batch_stored = 0.0
 
     @property
     def element_captured_m3(self) -> NDArray[np.float64]:
@@ -134,6 +149,34 @@ class WaterSimulation:
             element = int(self.capture.destinations[element])
         return amount
 
+    def _redirect(self, leaf_id, amount, pending):
+        if not self._transfer_remaining.size:
+            return amount, 0.0
+        first, last = self.pond_interventions.transfer_offsets[leaf_id:leaf_id + 2]
+        total = 0.0
+        final = -1
+        for edge in range(first, last):
+            total += self._transfer_remaining[edge]
+            if self._transfer_remaining[edge] > 0:
+                final = edge
+        redirected = min(amount, total)
+        if redirected == 0:
+            return amount, 0.0
+        left, outflow = redirected, 0.0
+        for edge in range(first, last):
+            capacity = self._transfer_remaining[edge]
+            share = left if edge == final else redirected * (capacity / total)
+            moved = min(capacity, left, share)
+            self._transfer_remaining[edge] -= moved
+            left -= moved
+            target = int(self.pond_interventions.transfer_targets[edge])
+            if moved > 0:
+                if target == 0:
+                    outflow += moved
+                else:
+                    pending.append((target, moved))
+        return amount - (redirected - left), outflow
+
     def add_water(
         self, volumes_m3: Mapping[int, float], element_volumes_m3: ArrayLike | None = None,
     ) -> WaterAdditionResult:
@@ -167,6 +210,7 @@ class WaterSimulation:
         spill = np.zeros(len(self.capacity_graph.nodes), dtype=np.float64)
         outflow = 0.0
         self._batch_captured = 0.0
+        self._batch_stored = 0.0
         direct = dict(additions)
         leaves = set(direct)
         if entering.size:
@@ -178,35 +222,48 @@ class WaterSimulation:
                 for element in range(first, last):
                     if entering[element] > 0:
                         amount += self._pass_elements(element, float(entering[element]))
-            while amount > 0:
-                node_id = self._active_depression(leaf_id)
-                node = self.capacity_graph.node(node_id)
-                available = self._available_volume(node_id)
-                if amount >= available:
-                    self._incremental_volume[node_id - 1] = node.capacity_m3 - node.minimum_volume_m3
-                    amount -= available
-                else:
-                    self._incremental_volume[node_id - 1] += amount
-                    amount = 0.0
-                merged = self._merge_ready_parents(node_id)
-                if amount == 0:
-                    break
-                if merged != node_id:
-                    continue
-                spill[node_id - 1] += amount
-                target = node.spill_target_leaf_id
-                if target == 0:
-                    outflow += amount
-                    break
-                if self._active_depression(target) == node_id:
-                    raise RuntimeError("A pond's spill must lead to another active depression.")
-                if self.capture is not None:
-                    amount = self._pass_elements(int(self.capture.spill_entries[node_id]), amount)
-                leaf_id = target
+            pending = [(leaf_id, amount)]
+            while pending:
+                position, amount = pending.pop()
+                while amount > 0:
+                    amount, drained = self._redirect(position, amount, pending)
+                    outflow += drained
+                    if self._storage_remaining.size:
+                        stored = min(amount, self._storage_remaining[position])
+                        self._storage_remaining[position] -= stored
+                        self._batch_stored += stored
+                        amount -= stored
+                    if amount == 0:
+                        break
+                    node_id = self._active_depression(position)
+                    node = self.capacity_graph.node(node_id)
+                    available = self._available_volume(node_id)
+                    if amount >= available:
+                        self._incremental_volume[node_id - 1] = node.capacity_m3 - node.minimum_volume_m3
+                        amount -= available
+                    else:
+                        self._incremental_volume[node_id - 1] += amount
+                        amount = 0.0
+                    merged = self._merge_ready_parents(node_id)
+                    if amount == 0:
+                        break
+                    if merged != node_id:
+                        continue
+                    spill[node_id - 1] += amount
+                    target = node.spill_target_leaf_id
+                    if target == 0:
+                        outflow += amount
+                        break
+                    if self._active_depression(target) == node_id:
+                        raise RuntimeError("A pond's spill must lead to another active depression.")
+                    if self.capture is not None:
+                        amount = self._pass_elements(int(self.capture.spill_entries[node_id]), amount)
+                    position = target
         self._added_volume += total_added
         self._outflow += outflow
         self._captured_volume += self._batch_captured
-        return self._snapshot(spill, total_added, outflow, self._batch_captured)
+        self._stored_volume += self._batch_stored
+        return self._snapshot(spill, total_added, outflow, self._batch_captured, self._batch_stored)
 
     def snapshot(self) -> WaterAdditionResult:
         """Current state without adding water; per-call transfers are zero."""
@@ -214,6 +271,7 @@ class WaterSimulation:
 
     def _snapshot(
         self, spill: NDArray[np.float64], added: float, outflow: float, captured: float,
+        stored: float = 0.0,
     ) -> WaterAdditionResult:
         volumes = self._incremental_volume.copy()
         states = []
@@ -239,13 +297,14 @@ class WaterSimulation:
             ))
         ponded = math.fsum(self._incremental_volume)
         if not math.isclose(
-            ponded + self._outflow + self._captured_volume, self._added_volume,
+            ponded + self._outflow + self._captured_volume + self._stored_volume, self._added_volume,
             rel_tol=1e-10, abs_tol=1e-9,
         ):
             raise RuntimeError("Water-volume accounting failed to conserve mass.")
         return WaterAdditionResult(
             self.capacity_graph, tuple(states), added, ponded, outflow,
             self._added_volume, self._outflow, captured, self._captured_volume,
+            stored, self._stored_volume,
         )
 
     def render_depths(self) -> NDArray[np.float32]:

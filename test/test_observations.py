@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 import weakref
@@ -80,6 +81,19 @@ def test_point_queries_preserve_order_duplicates_and_individual_depths(depth_dty
         assert simulated.dtype == evaluated.dtype == depth_dtype
         np.testing.assert_array_equal(simulated, expected)
         np.testing.assert_array_equal(evaluated, expected)
+
+
+@pytest.mark.parametrize("ground_dtype", [np.float32, np.float64])
+def test_point_registration_preserves_dem_ground_precision(ground_dtype):
+    data = prepared()
+    graph = data.depression_map.capacity_graph
+    data.depression_map = replace(
+        data.depression_map,
+        capacity_graph=replace(graph, ground_elevation_m=graph.ground_elevation_m.astype(ground_dtype)),
+    )
+    query = engine(data, observations=frame([Point(TRANSFORM * (1.5, 1.5))]), retain_raster=False)
+    assert query.observations.ground_m.dtype == ground_dtype
+    np.testing.assert_array_equal(query.evaluate(2000).depths_m, query.simulate(2000))
 
 
 def test_graph_only_releases_preprocessing_grids():

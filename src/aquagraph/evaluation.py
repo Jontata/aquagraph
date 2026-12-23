@@ -12,6 +12,7 @@ from .observations import Observations
 from .replay import PackedGraph, ReplayState, add_water, check_status
 from .runoff import CurveNumberRunoff
 from .terrain.capacity import CapacityGraph
+from .interventions import PondInterventions
 
 RUNOFF_CACHE_SIZE = 64  # rainfall depths; the RL environment draws 40
 
@@ -20,7 +21,7 @@ RUNOFF_CACHE_SIZE = 64  # rainfall depths; the RL environment draws 40
 class Evaluation:
     """One event: water depth at each observation point and its volumes in m3.
 
-    generated = captured + ponded + outflow; captured counts footprint and flow-through capture.
+    generated = captured + stored + ponded + outflow; stored is hidden depression storage.
     """
 
     depths_m: NDArray[np.float32] | NDArray[np.float16]
@@ -28,6 +29,7 @@ class Evaluation:
     captured_m3: float
     ponded_m3: float
     outflow_m3: float
+    stored_m3: float = 0.0
 
 
 class LayoutEvaluator:
@@ -41,9 +43,10 @@ class LayoutEvaluator:
     def __init__(
         self, graph: CapacityGraph, runoff_model: CurveNumberRunoff, observations: Observations | None,
         sites: CaptureSites | None, depth_dtype: np.dtype,
+        pond_interventions: PondInterventions | None = None,
     ) -> None:
         self.graph, self.runoff_model, self.sites, self.depth_dtype = graph, runoff_model, sites, depth_dtype
-        self.packed = PackedGraph.of(graph, sites.elements if sites is not None else None)
+        self.packed = PackedGraph.of(graph, sites.elements if sites is not None else None, pond_interventions)
         self.state = ReplayState.dry(self.packed)
         if observations is None:
             observations = Observations(np.empty(0, np.intp), np.empty(0), np.empty(0, np.intp))
@@ -79,6 +82,7 @@ class LayoutEvaluator:
 
     def evaluate(
         self, rainfall_mm: float, flow_through_m3: ArrayLike | None = None, footprint_m3: ArrayLike | None = None,
+        *, storage_m3: ArrayLike | None = None, transfer_m3: ArrayLike | None = None,
     ) -> Evaluation:
         """Without capacities, runoff per leaf, as simulate without capacities; with either, per site and class."""
         by_site = flow_through_m3 is not None or footprint_m3 is not None
@@ -92,11 +96,12 @@ class LayoutEvaluator:
             footprint = self.sites.site_vector(footprint_m3, "footprint_m3")
             direct, entering, footprint_captured = self.sites.inflows(runoff, footprint)
             capacities = flow_through[self.sites.element_sites] * self.sites.capacity_weights
-        self.state.reset(self.packed, capacities)
+        self.state.reset(self.packed, capacities, storage_m3=storage_m3, transfer_m3=transfer_m3)
         outflow, captured = add_water(self.packed, self.state, direct, entering)
         captured += footprint_captured.sum()
         ponded = float(self.state.incremental_m3.sum())
-        if not math.isclose(captured + ponded + outflow, generated, rel_tol=1e-9, abs_tol=1e-9):
+        stored = self.state.stored_m3
+        if not math.isclose(captured + stored + ponded + outflow, generated, rel_tol=1e-9, abs_tol=1e-9):
             raise RuntimeError("Water-volume accounting failed to conserve mass.")
         packed = self.packed
         kernel_dtype = np.float64 if self.depth_dtype == np.float16 else np.float32  # Numba has no float16
@@ -108,4 +113,4 @@ class LayoutEvaluator:
         ))
         with np.errstate(over="raise"):
             depths = depths.astype(self.depth_dtype, copy=False)
-        return Evaluation(depths, generated, float(captured), ponded, float(outflow))
+        return Evaluation(depths, generated, float(captured), ponded, float(outflow), stored)

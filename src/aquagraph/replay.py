@@ -8,6 +8,7 @@ from numpy.typing import ArrayLike, NDArray
 from ._kernels import replay as kernels
 from .routing import CaptureElements
 from .terrain.capacity import CapacityGraph
+from .interventions import PondInterventions
 
 _ERRORS = {
     kernels.NO_ACTIVE_DEPRESSION: "Leaf has no active depression.",
@@ -49,9 +50,13 @@ class PackedGraph:
     spill_entry: NDArray[np.int64]
     element_offsets: NDArray[np.int64]
     element_destination: NDArray[np.int64]
+    pond_interventions: PondInterventions
 
     @classmethod
-    def of(cls, graph: CapacityGraph, capture: CaptureElements | None = None) -> "PackedGraph":
+    def of(
+        cls, graph: CapacityGraph, capture: CaptureElements | None = None,
+        pond_interventions: PondInterventions | None = None,
+    ) -> "PackedGraph":
         nodes = graph.nodes
         size = len(nodes) + 1
         children = np.zeros((size, 2), dtype=np.int64)
@@ -77,6 +82,7 @@ class PackedGraph:
             np.asarray(capture.spill_entries, dtype=np.int64),
             np.searchsorted(capture.leaf_ids, np.arange(graph.leaf_count + 2)).astype(np.int64),
             np.asarray(capture.destinations, dtype=np.int64),
+            pond_interventions if pond_interventions is not None else PondInterventions.empty(graph.leaf_count),
         )
 
     @property
@@ -92,25 +98,39 @@ class ReplayState:
     active: NDArray[np.bool_]
     spill_m3: NDArray[np.float64]
     remaining_m3: NDArray[np.float64]
+    storage_remaining_m3: NDArray[np.float64]
+    transfer_remaining_m3: NDArray[np.float64]
+    stored_m3: float = 0.0
 
     @classmethod
-    def dry(cls, graph: PackedGraph, element_capacities_m3: ArrayLike | None = None) -> "ReplayState":
+    def dry(
+        cls, graph: PackedGraph, element_capacities_m3: ArrayLike | None = None,
+        *, storage_m3: ArrayLike | None = None, transfer_m3: ArrayLike | None = None,
+    ) -> "ReplayState":
         """Empty ponds, and elements with their event capacities (zero by default)."""
         state = cls(
             np.zeros(graph.parent.size), np.zeros(graph.parent.size, dtype=bool), np.zeros(graph.parent.size),
             np.zeros(graph.element_count),
+            np.empty(0), np.empty(0),
         )
-        state.reset(graph, element_capacities_m3)
+        state.reset(graph, element_capacities_m3, storage_m3=storage_m3, transfer_m3=transfer_m3)
         return state
 
-    def reset(self, graph: PackedGraph, element_capacities_m3: ArrayLike | None = None) -> None:
+    def reset(
+        self, graph: PackedGraph, element_capacities_m3: ArrayLike | None = None,
+        *, storage_m3: ArrayLike | None = None, transfer_m3: ArrayLike | None = None,
+    ) -> None:
         """Back to dry, reusing the arrays."""
         capacities = _volumes(element_capacities_m3, graph.element_count, "Element capacities")
+        storage, transfers = graph.pond_interventions.capacities(storage_m3, transfer_m3)
         self.incremental_m3[:] = 0
         self.active[:] = False
         self.active[1:graph.leaf_count + 1] = True
         self.spill_m3[:] = 0
         self.remaining_m3[:] = capacities
+        self.storage_remaining_m3 = storage
+        self.transfer_remaining_m3 = transfers
+        self.stored_m3 = 0.0
 
 
 def _volumes(values: ArrayLike | None, count: int, name: str) -> NDArray[np.float64]:
@@ -132,12 +152,15 @@ def add_water(
     if not np.isfinite(leaf_volumes.sum() + element_volumes.sum()):
         raise ValueError("A batch's added water volume must remain finite.")
     state.spill_m3[:] = 0
-    outflow, captured, status = kernels.replay(
+    outflow, captured, stored, status = kernels.replay(
         graph.parent, graph.children, graph.capacity_m3, graph.minimum_volume_m3, graph.spill_target,
         graph.spill_entry, graph.element_offsets, graph.element_destination,
         leaf_volumes, element_volumes, state.remaining_m3, state.incremental_m3, state.active, state.spill_m3,
+        graph.pond_interventions.transfer_offsets, graph.pond_interventions.transfer_targets,
+        state.storage_remaining_m3, state.transfer_remaining_m3,
     )
     check_status(status)
+    state.stored_m3 += stored
     return outflow, captured
 
 

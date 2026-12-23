@@ -22,6 +22,28 @@ def geometries_in_grid(features, crs):
     return result
 
 
+def point_data(features, prepared, name):
+    features = geometries_in_grid(features, prepared.crs)
+    if not features.geom_type.eq("Point").all():
+        raise ValueError(f"{name} require individual Point geometries.")
+    graph = prepared.depression_map.capacity_graph
+    labels, elevations = graph.leaf_labels, graph.ground_elevation_m
+    if labels is None or elevations is None:
+        raise ValueError(f"{name} preprocessing requires the prepared label and elevation grids.")
+    valid = prepared.depression_map.valid_mask
+    rr, cc = rowcol(
+        prepared.transform, features.geometry.x.to_numpy(), features.geometry.y.to_numpy(),
+    )
+    rr, cc = np.asarray(rr, dtype=np.intp), np.asarray(cc, dtype=np.intp)
+    outside = (rr < 0) | (cc < 0) | (rr >= valid.shape[0]) | (cc >= valid.shape[1])
+    if outside.any():
+        raise ValueError(f"{name} {np.flatnonzero(outside)[0]} is outside the simulation grid.")
+    if (~valid[rr, cc]).any():
+        index = np.flatnonzero(~valid[rr, cc])[0]
+        raise ValueError(f"{name} {index} intersects NoData/outside the valid domain.")
+    return labels[rr, cc].astype(np.intp), elevations[rr, cc]
+
+
 @dataclass(frozen=True)
 class Observations:
     leaf_ids: np.ndarray
@@ -30,26 +52,8 @@ class Observations:
 
     @classmethod
     def compile(cls, features, prepared):
-        features = geometries_in_grid(features, prepared.crs)
-        if not features.geom_type.eq("Point").all():
-            raise ValueError("Observations require individual Point geometries.")
         graph = prepared.depression_map.capacity_graph
-        labels, elevations = graph.leaf_labels, graph.ground_elevation_m
-        if labels is None or elevations is None:
-            raise ValueError("Observation preprocessing requires the prepared label and elevation grids.")
-        valid = prepared.depression_map.valid_mask
-        rr, cc = rowcol(
-            prepared.transform, features.geometry.x.to_numpy(), features.geometry.y.to_numpy(),
-        )
-        rr, cc = np.asarray(rr, dtype=np.intp), np.asarray(cc, dtype=np.intp)
-        outside = (rr < 0) | (cc < 0) | (rr >= valid.shape[0]) | (cc >= valid.shape[1])
-        if outside.any():
-            raise ValueError(f"Observation {np.flatnonzero(outside)[0]} is outside the simulation grid.")
-        invalid = ~valid[rr, cc]
-        if invalid.any():
-            raise ValueError(f"Observation {np.flatnonzero(invalid)[0]} intersects NoData/outside the valid domain.")
-        leaf_ids = labels[rr, cc].astype(np.intp)
-        ground_m = elevations[rr, cc]
+        leaf_ids, ground_m = point_data(features, prepared, "Observations")
         floodable = ground_m < graph.maximum_leaf_levels_m()[leaf_ids]
         return cls(leaf_ids, ground_m, np.flatnonzero(floodable))
 

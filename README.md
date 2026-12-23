@@ -88,13 +88,41 @@ capturing when a pond rises over it. Capture elements start empty for every
 event and does not release water during it. The caller supplies current
 capacities; action choices, costs and ageing belong outside the flood engine.
 
+### Hidden pond storage and volume-limited transfers
+
+Two additional registrations connect interventions directly to the lowest
+retained catchment reached by their coordinates, not to an asset buffer:
+
+- `storage_sites`: individual `Point` geometries. `storage_m3` gives each site's
+  hidden storage volume. Incoming water fills this budget before raising the
+  surface-water level. Stored water stays out of surface routing for the event;
+  colocated storage entries add.
+- `transfer_sites`: two-vertex `LineString` geometries, source first and destination
+  second. `transfer_m3` gives each connection its independent event-volume budget,
+  in cubic metres, not a discharge rate. Transfers run before hidden storage and
+  ordinary pond filling. Connections sharing a source divide water proportionally
+  to their available budgets; configuration order does not confer priority.
+  Once budgets are exhausted, normal height-based fill/spill/merge continues.
+
+Storage points and transfer sources without a retained depression raise
+`InterventionConfigError`, including when the supplied runtime capacity is zero.
+Destinations may map to another retained catchment or to valid outlet-draining
+ground (catchment 0, recorded as outflow). Outside-domain and NoData points are
+errors, not implicit outlets. Intervention coordinates are mapped without the
+permanently dry observation-point pruning.
+
+Budgets start empty for every `simulate`/`evaluate` event; omitted capacities
+mean zero. Transfers can feed other interventions. Connections are assumed
+cycle-free, including natural return paths; no cycle detection is performed.
+Existing upstream road-capture routing is unchanged.
+
 Event accounting follows:
 
 ```text
-generated runoff = captured water + ponded water + outflow
+generated runoff = captured water + hidden stored water + ponded water + outflow
 ```
 
-Ponded water is the volume in ponds.
+Ponded water is surface water in ponds. Internal transfers are not losses.
 
 ## Python API
 
@@ -141,8 +169,34 @@ metres, then supply `flow_through_m3` and/or `footprint_m3` (one per site) to
 For many layouts on one engine, such as reinforcement-learning steps,
 `engine.evaluate(rainfall_mm, flow_through_m3=..., footprint_m3=...)` runs the
 same event on a compiled replay of the graph. It returns water depth at each
-observation point and the generated, captured, ponded and outflow volumes, without
+observation point and the generated, captured, hidden-storage, ponded and outflow volumes, without
 rasters or per-node snapshots, and caches runoff per rainfall depth.
+
+Register pond interventions once, then vary their capacities without rebuilding:
+
+```python
+import geopandas as gpd
+from shapely.geometry import LineString, Point
+
+storage_sites = gpd.GeoDataFrame(
+    geometry=[Point(550938.426, 6305805.852)], crs=25832,
+)
+transfer_sites = gpd.GeoDataFrame(
+    geometry=[LineString([(551335.600, 6305755.400), (551472.310, 6305999.540)])],
+    crs=25832,
+)
+engine = Aquagraph(
+    inputs, observations=points, retain_raster=False,
+    storage_sites=storage_sites, transfer_sites=transfer_sites,
+)
+event = engine.evaluate(52, storage_m3=[343], transfer_m3=[1440])
+print(event.stored_m3, event.ponded_m3, event.outflow_m3)
+```
+
+Coordinates must lie within the supplied landscape; these example locations
+assume Stovring inputs. Capacity vectors follow their registration's input row
+order. `simulate` accepts the same budgets and exposes hidden storage through
+`last_stored_volume_m3` and `last_simulation.stored_volume_m3`.
 
 `engine.save(path)` writes a graph-only engine to a file and
 `Aquagraph.load(path)` reads it back, as freshly prepared, without the latest
@@ -150,7 +204,7 @@ event or the replay buffers, so each worker of a training run loads the engine
 instead of preparing it. Engines with rasters are not saved. The file is a
 pickle: load only files you wrote. `load` refuses a file written with another
 `aquagraph.model.SAVE_FORMAT`; save again after changing the model code.
-Engines saved before point-only observations or permanently dry-point pruning
+Engines saved before pond-intervention support, point-only observations or permanently dry-point pruning
 must be prepared and saved again. When a caller caches engines by run ID, use a
 new ID to rebuild with the current save format.
 

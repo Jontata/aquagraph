@@ -22,7 +22,7 @@ from preprocess.fvm_soil import read_soil
 from preprocess.geodanmark import read_buildings, read_roads
 from preprocess.inputs import build_inputs
 from preprocess.orthophoto_paved import classify_paved, read_paved_layer, write_paved_layer
-from preprocess.plandata_sewer import BUILT_PLANNED_IDS, read_sewered
+from preprocess.plandata_sewer import BUILT_PLANNED, read_sewered
 
 from aquagraph.inputs import LandscapeInputs
 
@@ -142,7 +142,7 @@ def test_soil_rejects_unmapped_and_non_integer_codes(tmp_path, values, message):
 def test_sewered_keeps_served_types_and_warns_on_overlap(tmp_path):
     path = tmp_path / "sewer.gpkg"
     write_layer(
-        path, type1201a=[1, 2, 3, 4, 5, 6],
+        path, type1201a=[1, 2, 3, 4, 5, 6], objekt_id=range(6),
         geometry=[square(12, 12), square(14, 12), square(12, 12, 1), square(16, 12),
                   square(18, 12), square(20, 12)],
     )
@@ -154,7 +154,7 @@ def test_sewered_keeps_served_types_and_warns_on_overlap(tmp_path):
 
 def test_sewered_includes_only_the_listed_planned_catchments(tmp_path):
     path = tmp_path / "sewer.gpkg"
-    write_layer(path, type1201a=[5, 5], type1201b=[2, 2], objekt_id=[BUILT_PLANNED_IDS[0], 1],
+    write_layer(path, type1201a=[5, 5], type1201b=[2, 2], objekt_id=[next(iter(BUILT_PLANNED)), 1],
                 geometry=[square(12, 12), square(16, 12)])
 
     sewered = read_sewered(path, BOUNDS, UTM)
@@ -163,9 +163,19 @@ def test_sewered_includes_only_the_listed_planned_catchments(tmp_path):
     assert sewered.geometry.iloc[0].equals(square(12, 12))
 
 
+@pytest.mark.parametrize("as_stored", [lambda listed: listed + 1, str])
+def test_sewered_rejects_a_file_without_a_listed_catchment_of_the_area(tmp_path, as_stored):
+    listed, (x, y) = next(iter(BUILT_PLANNED.items()))
+    area = box(x - 10, y - 10, x + 10, y + 10)
+    path = tmp_path / "sewer.gpkg"
+    write_layer(path, type1201a=[5], objekt_id=[as_stored(listed)], geometry=[area])
+    with pytest.raises(ValueError, match=str(listed)):
+        read_sewered(path, area.bounds, UTM)
+
+
 def test_sewered_without_overlap_does_not_warn(tmp_path):
     path = tmp_path / "sewer.gpkg"
-    write_layer(path, type1201a=[1, 3], geometry=[square(12, 12), square(16, 12)])
+    write_layer(path, type1201a=[1, 3], objekt_id=[1, 2], geometry=[square(12, 12), square(16, 12)])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert len(read_sewered(path, BOUNDS, UTM)) == 1
@@ -174,7 +184,7 @@ def test_sewered_without_overlap_does_not_warn(tmp_path):
 @pytest.mark.parametrize("value", [7, 1.0])
 def test_sewered_rejects_unknown_or_non_integer_types(tmp_path, value):
     path = tmp_path / "sewer.gpkg"
-    write_layer(path, type1201a=[value], geometry=[square(15, 15)])
+    write_layer(path, type1201a=[value], objekt_id=[1], geometry=[square(15, 15)])
     with pytest.raises(ValueError, match="type1201a"):
         read_sewered(path, BOUNDS, UTM)
 
@@ -255,7 +265,7 @@ def test_build_inputs_pairs_the_dem_with_every_layer(tmp_path, dem_inputs):
     )
     soil, sewers = tmp_path / "soil.gpkg", tmp_path / "sewer.gpkg"
     write_layer(soil, JB_kode=[1], geometry=[soil_strip(1)])
-    write_layer(sewers, type1201a=[1], geometry=[square(12, 12)])
+    write_layer(sewers, type1201a=[1], objekt_id=[1], geometry=[square(12, 12)])
     sources = {"terrain": terrain, "surface": surface, "geodanmark": land}
 
     inputs = build_inputs(BOUNDS, tmp_path / "dem.tif", **sources, soil=soil, sewers=sewers)

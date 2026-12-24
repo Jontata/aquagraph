@@ -1,4 +1,6 @@
-"""FVM Jordbundskort adapter: JB_nr soil classes to hydrologic soil groups.
+"""FVM Jordbundskort adapter: JB_kode soil classes to hydrologic soil groups.
+
+The map leaves out towns, sealed ground and water; those cells take the nearest mapped soil.
 
 Not an official conversion. Each JB class gets the NRCS group whose clay range (A <10 %,
 B 10-20 %, C 20-40 %, D >40 %) contains the midpoint of the class's clay range (ESB report,
@@ -15,23 +17,49 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 from rasterio.crs import CRS
+from rasterio.features import rasterize, shapes
+from rasterio.transform import from_origin, xy
+from shapely import points
+from shapely.geometry import shape
 
 from preprocess.common import Bounds, read_clipped
 
 HSG_BY_JB = {1: "A", 2: "A", 3: "B", 4: "B", 5: "B", 6: "B", 7: "C", 8: "C", 9: "D", 11: "D"}
+CELL_M = 10  # the map's own grid
+MARGIN_M = 1000  # gaps in the study area reach 650 m, so fills do not depend on the window
 
 
 def read_soil(
     path: str | Path, bounds: Bounds, crs: CRS, classes: Mapping[int, str] = HSG_BY_JB,
 ) -> gpd.GeoDataFrame:
-    """Soil polygons labelled by classes[JB_nr] (default: hydrologic soil groups)."""
-    soil = read_clipped(path, layer=None, columns=["JB_nr"], bounds=bounds, crs=crs)
-    numbers = soil["JB_nr"].to_numpy(dtype=np.float64)
+    """Soil polygons covering bounds, labelled by classes[JB_kode] (default: hydrologic soil groups)."""
+    left, bottom, right, top = bounds
+    area = (left - MARGIN_M, bottom - MARGIN_M, right + MARGIN_M, top + MARGIN_M)
+    soil = read_clipped(path, layer=None, columns=["JB_kode"], bounds=area, crs=crs)
+    numbers = soil["JB_kode"].to_numpy(dtype=np.float64)
     if not np.isfinite(numbers).all() or np.any(numbers != np.floor(numbers)):
-        raise ValueError("Soil JB_nr values must be integers.")
+        raise ValueError("Soil JB_kode values must be integers.")
     codes = numbers.astype(int).tolist()
     unmapped = sorted(set(codes) - classes.keys())
     if unmapped:
-        raise ValueError(f"Soil JB_nr values have no soil class: {unmapped}.")
-    labels = [classes[code] for code in codes]
-    return gpd.GeoDataFrame({"soil_class": labels}, geometry=soil.geometry, crs=crs)
+        raise ValueError(f"Soil JB_kode values have no soil class: {unmapped}.")
+    filled = _fill_gaps(soil.assign(JB_kode=codes).explode(ignore_index=True), area) if codes else []
+    return gpd.GeoDataFrame(
+        {"soil_class": [classes[code] for _, code in filled]}, geometry=[polygon for polygon, _ in filled], crs=crs,
+    ).cx[left:right, bottom:top].reset_index(drop=True)
+
+
+def _fill_gaps(soil, area):
+    """(polygon, JB code) pairs covering the area."""
+    left, bottom = (np.floor(value / CELL_M) * CELL_M for value in area[:2])
+    right, top = (np.ceil(value / CELL_M) * CELL_M for value in area[2:])
+    transform = from_origin(left, top, CELL_M, CELL_M)
+    size = int((top - bottom) / CELL_M), int((right - left) / CELL_M)
+    codes = rasterize(zip(soil.geometry, soil["JB_kode"]), size, transform=transform, fill=0, dtype="int32")
+    rows, columns = np.nonzero(codes == 0)
+    if rows.size:
+        cell, nearest = soil.sindex.nearest(points(*xy(transform, rows, columns)))
+        fills = np.full(rows.size, np.iinfo("int32").max)
+        np.minimum.at(fills, cell, soil["JB_kode"].to_numpy()[nearest])  # equally near soils: the sandier one
+        codes[rows, columns] = fills
+    return [(shape(polygon), int(code)) for polygon, code in shapes(codes, transform=transform)]

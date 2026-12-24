@@ -12,7 +12,7 @@ from rasterio.enums import ColorInterp
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from rasterio.windows import Window
-from shapely.geometry import LineString, box
+from shapely.geometry import LineString, Point, box
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from preprocess.culverts import burn_culverts
@@ -93,20 +93,40 @@ def test_unmapped_road_category_raises(tmp_path):
         read_roads(path, BOUNDS, UTM)
 
 
+def soil_strip(column):
+    return box(500000 + 10 * column, 6299900, 500010 + 10 * column, 6300000)
+
+
+def label_at(soil, x):
+    return soil.loc[soil.contains(Point(x, 6299955)), "soil_class"].item()
+
+
 def test_soil_maps_jb_to_hydrologic_soil_groups(tmp_path):
     path = tmp_path / "soil.gpkg"
     codes = [1, 3, 5, 7, 8, 9, 11]
-    write_layer(path, JB_nr=codes, geometry=[square(12 + i, 12 + i) for i in range(len(codes))])
+    write_layer(path, JB_kode=codes, geometry=[soil_strip(i) for i in range(len(codes))])
 
-    labels = read_soil(path, BOUNDS, UTM)["soil_class"].tolist()
-    assert labels == ["A", "B", "B", "C", "C", "D", "D"]
+    soil = read_soil(path, (500000, 6299900, 500070, 6300000), UTM)
+    assert [label_at(soil, 500005 + 10 * i) for i in range(len(codes))] == ["A", "B", "B", "C", "C", "D", "D"]
+
+
+def test_soil_gaps_take_the_nearest_mapped_soil(tmp_path):
+    path = tmp_path / "soil.gpkg"
+    write_layer(path, JB_kode=[1, 11], geometry=[soil_strip(0), soil_strip(5)])
+    bounds = (500020, 6299900, 500040, 6300000)
+
+    soil = read_soil(path, bounds, UTM)
+
+    assert [label_at(soil, x) for x in (500025, 500035)] == ["A", "D"]
+    assert soil.union_all().contains(box(*bounds).buffer(-0.1))
+    assert soil.area.sum() == soil.union_all().area
 
 
 def test_soil_accepts_a_custom_class_table(tmp_path):
     path = tmp_path / "soil.gpkg"
-    write_layer(path, JB_nr=[1, 2], geometry=[square(12, 12), square(15, 15)])
+    write_layer(path, JB_kode=[1, 2], geometry=[soil_strip(1), soil_strip(2)])
     soil = read_soil(path, BOUNDS, UTM, {1: "coarse sand", 2: "fine sand"})
-    assert soil["soil_class"].tolist() == ["coarse sand", "fine sand"]
+    assert sorted(soil["soil_class"].unique()) == ["coarse sand", "fine sand"]
 
 
 @pytest.mark.parametrize(
@@ -114,7 +134,7 @@ def test_soil_accepts_a_custom_class_table(tmp_path):
 )
 def test_soil_rejects_unmapped_and_non_integer_codes(tmp_path, values, message):
     path = tmp_path / "soil.gpkg"
-    write_layer(path, JB_nr=values, geometry=[square(15, 15)])
+    write_layer(path, JB_kode=values, geometry=[square(15, 15)])
     with pytest.raises(ValueError, match=message):
         read_soil(path, BOUNDS, UTM)
 
@@ -234,7 +254,7 @@ def test_build_inputs_pairs_the_dem_with_every_layer(tmp_path, dem_inputs):
         geometry=[LineString([(500012, 6299980), (500028, 6299980)])],
     )
     soil, sewers = tmp_path / "soil.gpkg", tmp_path / "sewer.gpkg"
-    write_layer(soil, JB_nr=[1], geometry=[square(12, 12)])
+    write_layer(soil, JB_kode=[1], geometry=[soil_strip(1)])
     write_layer(sewers, type1201a=[1], geometry=[square(12, 12)])
     sources = {"terrain": terrain, "surface": surface, "geodanmark": land}
 

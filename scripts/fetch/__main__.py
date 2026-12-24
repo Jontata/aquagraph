@@ -8,7 +8,7 @@
     surface     data/elevation/surface.tif                heights incl. buildings and vegetation, 0.4 m
     geodanmark  data/land_surface/geodanmark.gpkg         buildings, roads, water, vegetation, drainage objects
     bbr         data/land_surface/bbr.json                building register: use, built area, status, point
-    soil        data/land_surface/soil_jb2019.geojson     topsoil types (JB number)
+    soil        data/land_surface/soil_jb2024.geojson     topsoil types (JB number)
     sewer       data/drainage/sewer_catchments.geojson    sewer catchments with sewer type
 
 Raster tiles are downloaded to data/<theme>/tiles/<source>/ and deleted once the merged file matches them;

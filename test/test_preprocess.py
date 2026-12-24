@@ -122,6 +122,17 @@ def test_soil_gaps_take_the_nearest_mapped_soil(tmp_path):
     assert soil.area.sum() == soil.union_all().area
 
 
+def test_soil_polygons_are_cut_into_tiles(tmp_path):
+    path = tmp_path / "soil.gpkg"
+    bounds = (500000, 6299000, 501000, 6300000)
+    write_layer(path, JB_kode=[1], geometry=[box(*bounds)])
+
+    soil = read_soil(path, bounds, UTM)
+
+    assert soil.area.max() == 200 * 200
+    assert soil.union_all().contains(box(*bounds).buffer(-0.1))
+
+
 def test_soil_accepts_a_custom_class_table(tmp_path):
     path = tmp_path / "soil.gpkg"
     write_layer(path, JB_kode=[1, 2], geometry=[soil_strip(1), soil_strip(2)])
@@ -274,7 +285,7 @@ def test_build_inputs_pairs_the_dem_with_every_layer(tmp_path, dem_inputs):
         assert dem.shape == (20, 20)
     assert len(inputs.buildings) == 1
     assert inputs.roads["width_m"].tolist() == [5.0]
-    assert inputs.soil["soil_class"].tolist() == ["A"]
+    assert set(inputs.soil["soil_class"]) == {"A"}
     assert len(inputs.sewered) == 1
     bare = build_inputs(BOUNDS, tmp_path / "bare.tif", **sources)
     assert bare.soil is None and bare.sewered is None and bare.paved is None

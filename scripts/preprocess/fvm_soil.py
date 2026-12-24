@@ -16,6 +16,7 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+from rasterio import Affine
 from rasterio.crs import CRS
 from rasterio.features import rasterize, shapes
 from rasterio.transform import from_origin, xy
@@ -26,6 +27,7 @@ from preprocess.common import Bounds, read_clipped
 
 HSG_BY_JB = {1: "A", 2: "A", 3: "B", 4: "B", 5: "B", 6: "B", 7: "C", 8: "C", 9: "D", 11: "D"}
 CELL_M = 10  # the map's own grid
+TILE_CELLS = 20  # about the core's rasterization tile, so no polygon is rasterized whole in many tiles
 MARGIN_M = 1000  # gaps in the study area reach 650 m, so fills do not depend on the window
 
 
@@ -50,7 +52,7 @@ def read_soil(
 
 
 def _fill_gaps(soil, area):
-    """(polygon, JB code) pairs covering the area."""
+    """(polygon, JB code) pairs covering the area, cut on the TILE_CELLS grid."""
     left, bottom = (np.floor(value / CELL_M) * CELL_M for value in area[:2])
     right, top = (np.ceil(value / CELL_M) * CELL_M for value in area[2:])
     transform = from_origin(left, top, CELL_M, CELL_M)
@@ -62,4 +64,12 @@ def _fill_gaps(soil, area):
         fills = np.full(rows.size, np.iinfo("int32").max)
         np.minimum.at(fills, cell, soil["JB_kode"].to_numpy()[nearest])  # equally near soils: the sandier one
         codes[rows, columns] = fills
-    return [(shape(polygon), int(code)) for polygon, code in shapes(codes, transform=transform)]
+    return [
+        (shape(polygon), int(code))
+        for row in range(0, size[0], TILE_CELLS)
+        for column in range(0, size[1], TILE_CELLS)
+        for polygon, code in shapes(
+            codes[row:row + TILE_CELLS, column:column + TILE_CELLS],
+            transform=transform * Affine.translation(column, row),
+        )
+    ]

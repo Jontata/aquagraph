@@ -10,6 +10,7 @@ from rasterio import Affine
 from rasterio.crs import CRS
 from rasterio.features import geometry_mask
 
+from .._kernels.hierarchy import label_catchments
 from ..observations import geometries_in_grid
 from ..terrain import DepressionMap
 
@@ -23,6 +24,7 @@ def select_domain(
     crs: CRS,
     required_features: tuple[gpd.GeoDataFrame, ...] = (),
 ) -> DepressionMap:
+    """Overwrites the grids of depressions: copies would double the peak memory."""
     features = boundaries if isinstance(boundaries, gpd.GeoDataFrame) else gpd.read_file(boundaries)
     features = geometries_in_grid(features, crs)
     if features.empty or not features.geom_type.isin(["Polygon", "MultiPolygon"]).all():
@@ -71,8 +73,11 @@ def select_domain(
     node_ids[ids] = np.arange(1, ids.size + 1)
     leaf_count = int(np.count_nonzero(retained[1:graph.leaf_count + 1]))
     leaf_ids = node_ids[:graph.leaf_count + 1]
-    labels = leaf_ids[depressions.catchment_labels].astype(depressions.catchment_labels.dtype)
-    valid = depressions.valid_mask & ((labels > 0) | seeds)
+    for labels in (depressions.catchment_labels.reshape(-1), depressions.depression_labels.reshape(-1)):
+        label_catchments(labels, leaf_ids, labels)
+    valid = depressions.valid_mask & ((depressions.catchment_labels > 0) | seeds)
+    for grid in (graph.ground_elevation_m, depressions.depth_at_spill_m):
+        grid[~valid] = np.nan
 
     connections = []
     connection_ids = np.full(len(graph.connections), -1, dtype=np.int64)
@@ -101,22 +106,17 @@ def select_domain(
     ]
     samples = np.concatenate(curve_indices) if curve_indices else np.empty(0, dtype=np.int64)
     offsets = np.cumsum([0, *(len(indices) for indices in curve_indices)], dtype=np.int64)
-    ground = graph.ground_elevation_m.copy()
-    ground[~valid] = np.nan
     selected_graph = replace(
         graph, nodes=nodes, connections=tuple(connections), leaf_count=leaf_count,
         curve_offsets=offsets, curve_volume_m3=graph.curve_volume_m3[samples],
-        curve_level_m=graph.curve_level_m[samples], leaf_labels=labels, ground_elevation_m=ground,
+        curve_level_m=graph.curve_level_m[samples],
     )
     logger.info(
         "AOI retains %s/%s catchments and %s/%s graph nodes, including upstream dependencies.",
         leaf_count, graph.leaf_count, len(nodes), len(graph.nodes),
     )
     return replace(
-        depressions, capacity_graph=selected_graph, catchment_labels=labels,
-        depression_labels=leaf_ids[depressions.depression_labels].astype(depressions.depression_labels.dtype),
-        depth_at_spill_m=np.where(valid, depressions.depth_at_spill_m, np.nan),
-        valid_mask=valid,
+        depressions, capacity_graph=selected_graph, valid_mask=valid,
         catchments=tuple(
             replace(
                 catchment, catchment_id=int(leaf_ids[catchment.catchment_id]),

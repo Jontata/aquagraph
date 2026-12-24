@@ -6,6 +6,8 @@ from rasterio.transform import from_origin
 from shapely.geometry import LineString, Point, box
 
 from aquagraph import Aquagraph, LandscapeInputs
+from aquagraph.preparation.domain import select_domain
+from aquagraph.terrain import build_depression_map
 
 
 TRANSFORM = from_origin(500000, 6300000, 1, 1)
@@ -151,3 +153,16 @@ def test_transfer_endpoints_do_not_retain_unrelated_catchments_along_the_pipe(in
         expected = reference.evaluate(rainfall, transfer_m3=[1])
         actual = selected.evaluate(rainfall, transfer_m3=[1])
         np.testing.assert_array_equal(actual.depths_m, expected.depths_m)
+
+
+def test_selection_renumbers_the_input_grids_without_copying_them():
+    elevation = np.array([[9, 9, 9, 9, 9], [9, 0, 9, 1, 9], [9, 9, 9, 9, 9]], dtype=np.float32)
+    full = build_depression_map(elevation, minimum_volume_m3=0.1, pixel_area_m2=1)
+
+    selected = select_domain(full, frame([cell(3)]), TRANSFORM, "EPSG:25832")
+
+    assert len(full.catchments) == 2
+    assert selected.catchment_labels is full.catchment_labels
+    assert selected.capacity_graph.leaf_labels is full.catchment_labels
+    assert selected.catchment_labels[1, 3] == selected.depression_labels[1, 3] == 1
+    assert np.isnan(selected.depth_at_spill_m[1, 1])

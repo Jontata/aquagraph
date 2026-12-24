@@ -189,6 +189,34 @@ def test_horseshoe_profile_is_sampled_before_lines_are_burned(tmp_path):
     np.testing.assert_array_equal(elevation[1:6, 4], [5, 3, 1, 3, 5])
 
 
+@pytest.mark.parametrize("pixel_m", [0.4, 0.8])
+def test_blocked_underpass_is_opened_and_recorded_in_the_cut_grid(tmp_path, pixel_m):
+    transform = from_origin(551490, 6305145, pixel_m, pixel_m)
+    rows, cols = np.mgrid[0:int(20 / pixel_m), 0:int(30 / pixel_m)] + 0.5
+    xs, ys = transform * (cols, rows)
+    terrain = np.where((xs > 551500) & (xs < 551510), 18.5, 14.5).astype(np.float32)
+    for name in ("terrain", "surface"):
+        with rasterio.open(
+            tmp_path / f"{name}.tif", "w", driver="GTiff", height=terrain.shape[0], width=terrain.shape[1],
+            count=1, dtype="float32", crs=CRS_UTM, transform=transform,
+        ) as target:
+            target.write(terrain, 1)
+    land_cover = tmp_path / "land.gpkg"
+    roof = gpd.GeoDataFrame(geometry=[box(551491, 6305127, 551493, 6305129)], crs=CRS_UTM)
+    roof.to_file(land_cover, layer="bygning", driver="GPKG")
+    write_culverts(land_cover, [])
+
+    write_dem(tmp_path / "terrain.tif", tmp_path / "surface.tif", land_cover, tmp_path / "dem.tif")
+
+    with rasterio.open(tmp_path / "dem.tif") as dem, rasterio.open(cut_path(tmp_path / "dem.tif")) as cut:
+        floor, depth = dem.read(1), cut.read(1)
+    open_cells = (floor == 14.5) & (xs > 551500) & (xs < 551510)
+    assert open_cells.any(axis=0).sum() == ((cols[0] * pixel_m > 10) & (cols[0] * pixel_m < 20)).sum()
+    np.testing.assert_array_equal(depth, terrain - floor)
+    np.testing.assert_array_equal(depth[open_cells], 4)
+    assert not open_cells[np.abs(ys - 6305135) > 3].any()
+
+
 @pytest.mark.parametrize(("vertices", "message"), [
     (((2, 1, 7), (8, 1, 7), (8, 6, 7)), "4 vertices"),
     (((2, 1, 7), (8, 6, 7), (8, 1, 7), (2, 6, 7)), "simple, nonempty area"),

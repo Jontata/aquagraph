@@ -22,7 +22,7 @@ from preprocess.fvm_soil import read_soil
 from preprocess.geodanmark import read_buildings, read_roads
 from preprocess.inputs import build_inputs
 from preprocess.orthophoto_paved import classify_paved, read_paved_layer, write_paved_layer
-from preprocess.plandata_sewer import read_sewered
+from preprocess.plandata_sewer import BUILT_PLANNED_IDS, read_sewered
 
 from aquagraph.inputs import LandscapeInputs
 
@@ -130,6 +130,17 @@ def test_sewered_keeps_served_types_and_warns_on_overlap(tmp_path):
         sewered = read_sewered(path, BOUNDS, UTM)
     assert len(sewered) == 3
     assert list(sewered.columns) == ["geometry"]
+
+
+def test_sewered_includes_only_the_listed_planned_catchments(tmp_path):
+    path = tmp_path / "sewer.gpkg"
+    write_layer(path, type1201a=[5, 5], type1201b=[2, 2], objekt_id=[BUILT_PLANNED_IDS[0], 1],
+                geometry=[square(12, 12), square(16, 12)])
+
+    sewered = read_sewered(path, BOUNDS, UTM)
+
+    assert len(sewered) == 1
+    assert sewered.geometry.iloc[0].equals(square(12, 12))
 
 
 def test_sewered_without_overlap_does_not_warn(tmp_path):

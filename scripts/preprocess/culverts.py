@@ -2,7 +2,8 @@
 
 `dhmlinje` lines cut a two-cell groove at their interpolated Z. `dhmhestesko` horseshoes carry the grid profile
 under their crossbar (middle segment) across the area they enclose. Stream stretches the grid still dams near a
-road, railway or adaptation object get a groove at the stream's Z. Cells are only lowered; NaN stays.
+road, railway or adaptation object get a groove at the stream's Z. Listed underpasses that no object opens get
+a groove at their floor height. Cells are only lowered; NaN stays.
 """
 
 from pathlib import Path
@@ -38,6 +39,11 @@ _STREAM_NEAR_M = 20
 _STREAM_MARGIN_M = 1.0
 _STREAM_STEP_M = 0.4
 _NO_HEIGHT_Z = -999
+# Underpasses the height data closes: (start, end) in EPSG:25832, floor height m, width m.
+_BLOCKED_PASSAGES = (
+    (((551499.5, 6305134.0), (551511.0, 6305136.2)), 14.5, 2.0),
+)
+_PASSAGE_CRS = "EPSG:25832"
 
 
 def _rainfall_objects(frame: gpd.GeoDataFrame, land_cover: str | Path, layer: str) -> gpd.GeoDataFrame:
@@ -123,22 +129,30 @@ def _along(start: NDArray, end: NDArray, cols: NDArray, rows: NDArray) -> NDArra
     return np.clip(((cols - start[0]) * direction[0] + (rows - start[1]) * direction[1]) / length_squared, 0, 1)
 
 
-def _burn_groove(elevation: NDArray[np.floating], start: NDArray, end: NDArray) -> bool:
-    window = _window(elevation, np.array([start[0], end[0]]), np.array([start[1], end[1]]),
-                     _GROOVE_HALF_WIDTH_CELLS)
+def _burn_groove(
+    elevation: NDArray[np.floating],
+    start: NDArray,
+    end: NDArray,
+    half_width: float = _GROOVE_HALF_WIDTH_CELLS,
+) -> bool:
+    window = _window(elevation, np.array([start[0], end[0]]), np.array([start[1], end[1]]), half_width)
     if window is None:
         return False
     view, cols, rows = window
     position = _along(start[:2], end[:2], cols, rows)
     offset_cols = cols - (start[0] + position * (end[0] - start[0]))
     offset_rows = rows - (start[1] + position * (end[1] - start[1]))
-    in_groove = np.hypot(offset_cols, offset_rows) <= _GROOVE_HALF_WIDTH_CELLS
+    in_groove = np.hypot(offset_cols, offset_rows) <= half_width
     _lower(view, in_groove, start[2] + position * (end[2] - start[2]))
     return bool(in_groove.any())
 
 
-def _burn_polyline(elevation: NDArray[np.floating], vertices: NDArray[np.float64]) -> bool:
-    touched = [_burn_groove(elevation, start, end) for start, end in zip(vertices[:-1], vertices[1:])]
+def _burn_polyline(
+    elevation: NDArray[np.floating],
+    vertices: NDArray[np.float64],
+    half_width: float = _GROOVE_HALF_WIDTH_CELLS,
+) -> bool:
+    touched = [_burn_groove(elevation, start, end, half_width) for start, end in zip(vertices[:-1], vertices[1:])]
     return any(touched)
 
 
@@ -235,7 +249,7 @@ def burn_culverts(
     transform: Affine,
     crs: CRS,
 ) -> int:
-    """Lower grid cells in place and count adaptation features touching the grid.
+    """Lower grid cells in place and count adaptation features and listed underpasses touching the grid.
 
     Horseshoe profiles are sampled before any cell is lowered, so the result does not depend on
     feature order. Each feature counts once, even if it lowers no cells.
@@ -260,6 +274,10 @@ def burn_culverts(
     for line in lines:
         parts = line.geoms if line.geom_type == "MultiLineString" else (line,)
         count += any([_burn_polyline(elevation, to_pixels(np.asarray(part.coords))) for part in parts])
+    for ends, floor_m, width_m in _BLOCKED_PASSAGES:
+        passage = gpd.GeoSeries([LineString([(*end, floor_m) for end in ends])], crs=_PASSAGE_CRS).to_crs(crs)
+        half_width = max(width_m / 2 / abs(transform.a), _GROOVE_HALF_WIDTH_CELLS)
+        count += _burn_polyline(elevation, to_pixels(get_coordinates(passage, include_z=True)), half_width)
     roads = [road for layer in _STREAM_ANCHORS for road in _optional_layer(land_cover, layer, bounds, crs).geometry]
     streams = _optional_layer(land_cover, _STREAMS, bounds, crs)
     for run in _dammed_stream_runs(elevation, streams, [*lines, *horseshoes, *roads], transform):
